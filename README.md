@@ -44,7 +44,8 @@ run it as `nice malscanit --jobs 2 ...`. Run it as a user with no more access th
 
 ## Build and install
 
-`make help` lists every target.
+`make help` lists every target. `malscanit --version` shows the version and git commit,
+with `-dirty` if it was built with uncommitted changes.
 
 ### On the computer that will run it
 
@@ -93,12 +94,12 @@ The program contains text from web shells, so antivirus software may flag it.
 | `definitions/patterns_iraw.txt` | text, ignoring ASCII case |
 | `definitions/patterns_re.txt` | PCRE2 regex, with PHP's `/im` flags |
 | `definitions/patterns_extra_re.txt` | our own rules, same format; checked first |
+| `definitions/descriptions.txt` | plain-language descriptions of the rules above, shown by `-c` |
 | `definitions/noisy.txt` | rules from the files above that are used only with `--strict` |
 | `base64_patterns/*.txt` | exact text, used only with `-b` |
 | `whitelist.txt` | MD5 of known-good files |
 
-One pattern per line. A line starting with `#` is a comment, shown by `-c` for the
-patterns below it. Rebuild after editing, or load the files at run time with
+One pattern per line. A line starting with `#` describes the patterns below it. Rebuild after editing, or load the files at run time with
 `--rules-dir <dir>`. A php-malware-scanner checkout works as that directory.
 
 Put new rules in `patterns_extra_re.txt`, so the other files can be updated from

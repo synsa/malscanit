@@ -13,9 +13,11 @@ CARGO ?= cargo
 # podman or docker, whichever is installed
 ENGINE ?= $(shell command -v podman >/dev/null 2>&1 && echo podman || echo docker)
 IMAGE ?= malscanit
+# The container build cannot see .git, so it is told the commit.
+COMMIT := $(shell git describe --always --dirty --abbrev=7 '--exclude=*' 2>/dev/null)
 BIN := target/release/malscanit$(EXE)
 DEST := $(DESTDIR)$(BINDIR)
-SOURCES := Cargo.toml Cargo.lock whitelist.txt $(wildcard .cargo/* src/*.rs definitions/* base64_patterns/*)
+SOURCES := Cargo.toml Cargo.lock build.rs whitelist.txt $(wildcard .git/logs/HEAD .cargo/* src/*.rs definitions/* base64_patterns/*)
 
 .DEFAULT_GOAL := build
 .PHONY: help build test lint install uninstall macos linux windows cross image dist clean
@@ -61,13 +63,13 @@ macos: ## dist/: macOS program for Apple and Intel chips (needs a Mac)
 linux: cross ## dist/: static Linux programs (needs podman or docker)
 windows: cross ## dist/: Windows program (needs podman or docker)
 cross:
-	$(ENGINE) build --target artifacts -t $(IMAGE)-artifacts -f Containerfile .
+	$(ENGINE) build --build-arg COMMIT=$(COMMIT) --target artifacts -t $(IMAGE)-artifacts -f Containerfile .
 	mkdir -p dist
 	id=$$($(ENGINE) create $(IMAGE)-artifacts /none) && \
 	  { $(ENGINE) cp "$$id:/." dist/; status=$$?; $(ENGINE) rm "$$id" >/dev/null; exit $$status; }
 
 image: ## Container image, tagged IMAGE (needs podman or docker)
-	$(ENGINE) build --target image -t $(IMAGE) -f Containerfile .
+	$(ENGINE) build --build-arg COMMIT=$(COMMIT) --target image -t $(IMAGE) -f Containerfile .
 
 dist: macos cross ## Everything for release, with checksums
 	cd dist && shasum -a 256 malscanit-* > SHA256SUMS && cat SHA256SUMS

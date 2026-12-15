@@ -49,6 +49,12 @@ fn exit_status() {
 }
 
 #[test]
+fn version_names_the_commit() {
+    let text = String::from_utf8(malscanit(Path::new("."), &["--version"]).stdout).unwrap();
+    assert!(text.starts_with(concat!("malscanit ", env!("CARGO_PKG_VERSION"), " (")), "{text}");
+}
+
+#[test]
 fn output() {
     let dir = site();
     let text = |args: &[&str]| String::from_utf8(malscanit(dir.path(), args).stdout).unwrap();

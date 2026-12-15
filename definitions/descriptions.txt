@@ -1,0 +1,390 @@
+# Plain descriptions for the rules in patterns_raw.txt, patterns_iraw.txt and
+# patterns_re.txt, whose own comments are written for developers. Support staff see these.
+#
+# A description applies to the lines below it. Each is either a rule, copied exactly, or
+# "> " and the comment above a group of rules. A rule's own line wins over its group's.
+
+# The text shell hidden by base64 encoding (a short match can be chance)
+> "shell" in base64
+
+# The text <?php hidden by base64 encoding (a short match can be chance)
+> "<?php" in base64
+
+# The text stat hidden by base64 encoding (a short match can be chance)
+> "stat" in base64
+
+# The text copy hidden by base64 encoding (a short match can be chance)
+> "copy" in base64
+
+# The text chr hidden by base64 encoding (a short match can be chance)
+> "chr" in base64
+
+# The text system hidden by base64 encoding (a short match can be chance)
+> "system" in base64
+
+# The text replace hidden by base64 encoding (a short match can be chance)
+> "replace" in base64
+
+# The text str_ hidden by base64 encoding (a short match can be chance)
+> "str_" in base64
+
+# The text exec hidden by base64 encoding (a short match can be chance)
+> "exec" in base64
+
+# The text echo hidden by base64 encoding (a short match can be chance)
+> "echo" in base64
+
+# The text function hidden by base64 encoding (a short match can be chance)
+> "function" in base64
+
+# The text include hidden by base64 encoding (a short match can be chance)
+> "include" in base64
+
+# The text require hidden by base64 encoding (a short match can be chance)
+> "require" in base64
+
+# The text base64 hidden by base64 encoding (a short match can be chance)
+> "base64" in base64
+
+# The text eval hidden by base64 encoding (a short match can be chance)
+> "eval" in base64
+
+# The text HTTP_USER_AGENT hidden by base64 encoding (a short match can be chance)
+> "HTTP_USER_AGENT" in base64
+
+# The text gzinflate hidden by base64 encoding (a short match can be chance)
+> "gzinflate" in base64
+
+# The text open hidden by base64 encoding (a short match can be chance)
+> "open" in base64
+
+# The text close hidden by base64 encoding (a short match can be chance)
+> "close" in base64
+
+# The text array_ hidden by base64 encoding (a short match can be chance)
+> "array_" in base64
+
+# The text cslashes hidden by base64 encoding (a short match can be chance)
+> "cslashes" in base64
+
+# The text extract hidden by base64 encoding (a short match can be chance)
+> "extract" in base64
+
+# The text $_GET hidden by base64 encoding (a short match can be chance)
+> "$_GET" in base64
+
+# The text $_POST hidden by base64 encoding (a short match can be chance)
+> "$_POST" in base64
+
+# The text $_COOKIE hidden by base64 encoding (a short match can be chance)
+> "$_COOKIE" in base64
+
+# The text $_REQUEST hidden by base64 encoding (a short match can be chance)
+> "$_REQUEST" in base64
+
+# The text GLOBALS hidden by base64 encoding (a short match can be chance)
+> "GLOBALS" in base64
+
+# The text sizeof hidden by base64 encoding (a short match can be chance)
+> "sizeof" in base64
+
+# The text printf hidden by base64 encoding (a short match can be chance)
+> "printf" in base64
+
+# The text define hidden by base64 encoding (a short match can be chance)
+> "define" in base64
+
+# A web address hidden by base64 encoding (sometimes harmless)
+> https://
+
+# Reads hidden commands sent by a visitor
+> php://input encoded in base64
+
+# Text from a known backdoor
+> Backdoor patterns
+> backdoor script
+> backdoor reported #71
+> backdoor reported #72
+> reported #77
+
+# Visitor input run as code
+@eval($_POST['
+eval($_REQUEST
+> eval code from POST on second nested level
+> control concated from cookie at the call
+> cookie payload if(isset($_COOKIE)){$p=$_COOKIE;(count($p)==55&&in_array(gettype($p).count($p),$p))?(($p[68]=$p[68].$p[22])&&($p[35]=$p[68]($p[35]))&&($p=$p[35]($p[13],$p[68]($p[45])))&&$p()):$p;}
+
+# The word Backdoor (can be harmless in security software)
+Backdoor
+
+# Visitor input used as a file to run
+@include($_GET[
+
+# Visitor input run as a shell command
+system($_GET[
+
+# Password check often used to lock a web shell (sometimes harmless)
+md5($_GET[
+
+# Runs a shell command and saves its output in /tmp
+system\"$cmd 1> /tmp/
+
+# Saves visitors' cookies to a file
+fwrite($fpsetv, getenv("HTTP_COOKIE")
+
+# Text from a known web shell
+> Web-Shell patterns
+> matches for a basic web shell
+> webshell
+wsoEx(
+WSOsetcookie(
+WSOstripslashes
+
+# Mentions files renamed to .php.suspected, as hosts do to disable malware
+.php.suspected
+
+# Downloads code from another site
+> Remote Code
+> Download Remote Code
+
+# Known spam mailer
+> mailers
+
+# Code disguised to hide what it does
+> Obfuscation related code
+> simple obfuscated function
+> obfuscated function name
+> join escaped
+> reverse escaped
+> split escaped
+> concated hash value
+> ${$O{18}.$O{7}.$O{24}.$O{2}.$O{50}.$O{8}
+> $_uU(101).$_uU(118).$_uU(97)
+> $uUx[101].$uUx[118].$uUx[97]
+> characted concated with chr() alteast 3 times
+> obfuscated code return with error suppression
+> eval function return and concat
+> uncommon function name underscore with many numbers
+\$GLOBALS\[\$GLOBALS['[a-z0-9]{4,}'\]\[\d+\]\.\$GLOBALS\['[a-z-0-9]{4,}'\]\[\d+\].
+\$GLOBALS\['[a-z0-9]{5,}'\] = \$[a-z]+\d+\[\d+\]\.\$[a-z]+\d+\[\d+\]\.\$[a-z]+\d+\[\d+\]\.\$[a-z]+\d+\[\d+\]\.
+(\$OOO_O_000_\{\d+\}.){3,}
+eval\([a-z0-9]{4,}\(\$[a-z0-9]{4,}, \$[0-9a-z]{4,}\)\);
+\$[a-z]{3,}=\$[a-z]{3,}\("",\$[a-z]{3,}\);\$[a-z]{3,}\(\);
+
+# Runs text as PHP code (template software does this too)
+eval("?>
+eval('?>
+eVaL('?>
+
+# Runs text as code and hides any errors
+@eval(
+@eval("\
+@eval(`
+
+# Decodes hidden text and runs it as code
+eval(base64_decode(
+eval\([a-z0-9_]+\(base64_decode\(
+eval(eval(
+";eval(
+<?php eval
+> eval url decoded string
+> execute base64 code
+
+# The name base64_decode in quotes (sometimes harmless)
+"base64_decode"
+
+# Stores decoded hidden text (sometimes harmless)
+$data = base64_decode("
+base=base64_encode
+
+# Made with the FOPO code-hiding tool
+> fopo.com.ar - free online php obfuscator. It conveniently leaves comments in the code.
+
+# Name or signature of a known attacker or attack tool
+> Malware/Attack specific strings/fingerprints/signatures
+
+# WP-VCD malware, which spreads through pirated WordPress themes and plugins
+> WP-VCD Malware https://www.getastra.com/blog/911/how-to-fix-wp-vcd-backdoor-hack-in-wordpress-functions-php/
+
+# Text seen in past malware
+> Miscellaneous
+
+# Shell command that lists server details (sometimes harmless)
+uname -a
+
+# Mentions the server's password file
+/etc/shadow
+find / \-type f \-name \.htpasswd
+
+# Mentions the server's list of users (often harmless)
+/etc/passwd
+
+# Page that sends visitors to another address (often harmless)
+META http-equiv="refresh" content="0;
+
+# PHP code hidden in an image
+GIF89A;<?php
+
+# Code for controlling the server through a chat channel (IRC bot)
+eggdrop
+putbot $bot
+bind join - *
+privmsg $chan
+
+# Flooding attack tool
+HTTP flood complete after
+
+# Password-guessing tool
+Joomla_brute_Force
+
+# Searches the server for files that give extra access
+find / \-type f \-perm \-02000 \-ls
+find / \-type f \-perm \-04000 \-ls
+
+# Checks which PHP functions the host has blocked
+if(''==($df=@ini_get('disable_functions
+DisablePHP=
+
+# Uploads files to another server
+ncftpput -u
+
+# Mentions SSH keys, which give access to the server (sometimes harmless)
+sshkeys
+
+# Linux program hidden in the file
+f0VMRgEBAQA
+AAAAAAAAMAAwABAAAAeAUAADQAAADsCQAAAAAAADQAIAADACgAFwAUAAEA
+\x31\xdb\xf7\xe3\x53\x43\x53\x6a\x02\x89\xe1\xb0\x66\xcd
+
+# Variable name disguised to hide it
+\x47\x4c\x4f\x42\x41LS
+\x47\x4c\x4f\x42\x41\x4c\x53
+${${
+
+# Made with the PHPJiaMi code-hiding tool
+PHPJiaMi
+
+# File permissions open to everyone (often harmless)
+rwxrwxrwx
+
+# Function name written backwards to hide it
+etalfnizg
+eriuqer
+REREFER_PTTH
+edoced_46esab
+
+# Code that builds a hidden function
+> create_function
+> create_function is dangerous as like eval() see http://php.net/manual/en/function.create-function.php
+> decode content with basic rot13
+> uncompress cafted content
+
+# Turns text into a function that can be run (old plugins do this too)
+> create_function is dangerous as like eval() see http://php.net/manual/en/function.create-function.php
+
+# JavaScript disguised to hide what it does
+> JS escaped: document.createElement('script');
+> JS escaped: String.fromCharCode(
+> JS - escaped command
+> >tpircs/< aka </script>
+
+# Comment placed inside code to avoid detection
+> comment spoof function call
+> eval /* */
+> comment in variable name $_REQUEST /*YUsrqpbzvXTSa...QpDNTPYQvLSFPCqsSnWNVqPdSIAYaQj*/[
+
+# Creates a PHP file with a random name
+substr(md5(time()), 0, 8) . ".php"
+
+# Gives an account WordPress administrator rights
+'a:1:{s:13:\"administrator\";b:1;}'
+
+# Spam hidden for search engines
+> SEO poisoning control site call
+> SEO poison, pharmacy redirect
+> common mobile agent check in SEO poison scripts
+
+# Visitor input used directly as code or variables
+> process data from request object directly
+
+# Turns off error messages at the top of the file (sometimes harmless)
+> disable error reporting
+
+# Extra file loaded from the top of a normal one, as infections do
+> infected file include attached on the top of a legit file
+
+# PHP function name written as hex codes (a short match can be chance)
+> functions escaped as hexadecimal string
+
+# Text built from character codes to hide it
+> chr(101).chr(118).chr(97)
+> 'eval' in ascii chr() chars
+chr\(\d+\)\.""\.""\.""\.""\.""
+
+# Underscore written as a character code to hide it (sometimes harmless)
+chr\s*\(\s*['"]?\s*((95)|(0[Xx]5[Ff]))\s*['"]?\s*\)
+
+# Text written as number codes (often harmless in text libraries)
+> escaped commands pl.: "eval(base64_decode(" equal "\145\166\141\154\050\142\141\163\145\066\064\137\144\145\143\157\144\145\050"
+
+# Text written as hex codes (often harmless in text libraries)
+> Escaped path characters: \x2fho\x6de/\x69mp\x75ls\x69oq\x65/w\x77w. or \x2fhome\x2fimpu\x6csioq\x65/www\x2emusc
+
+# Runs a disguised shell command
+> execute escaped code
+
+# Saves visitor input to a file
+> Write HTTP Request to File
+
+# Long block of encoded text (often harmless: images, keys and test data)
+> Long base64 quoted string.
+
+# Very long line of PHP, as infections use (sometimes harmless)
+> Long single line of PHP.
+
+# Short code in a comment, which some malware uses to mark infected files (often harmless)
+> Malware infected files sometimes marked with comments like /*87cda*/ to avoid infect again
+
+# Text scrambled with XOR to hide it
+> XOR-ed strings with custom math
+> XOR-ed strings with custom math 2.
+> XOR decode POST-ed payload
+
+# Disguised use of PHP's global variables
+> GLOBALS inject with escaped content
+
+# Loads a file whose name is disguised
+> escaped include with error hiding
+
+# Unpacks hidden compressed code
+> gzipped payload post process
+> gzip payload called by variable named function
+
+# Runs hidden code stored as hex codes
+> eval function return, parameter is a hex string
+
+# Writes or changes .htaccess in a disguised way
+> htaccess alternating
+
+# Shows server details (often harmless)
+> web shells host type extraction
+> web shells host type extraction RE
+php_uname()
+
+# Passes one variable function to another (often harmless)
+> nested function call used variables
+
+# Name of a security company, which phishing kits block (often harmless)
+> List of security service providers that phishers often block.
+
+# Hides errors from a text replacement (often harmless)
+@preg_replace
+
+# Runs the contents of a variable as code (template and test software does this too)
+{\s*eval\s*\(\s*\$
+
+# Shows search engines different content
+Googlebot['"]{0,1}\s*\)\){echo\s+file_get_contents
+
+# Sends bulk spam email
+if\s*\(\s*mail\s*\(\s*\$mails\[\$i\]\s*,\s*\$tema\s*,\s*base64_encode\s*\(\s*\$text

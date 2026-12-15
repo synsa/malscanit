@@ -17,7 +17,7 @@ const FAILED: u8 = 2;
 
 /// Scan websites for PHP malware and web shells.
 #[derive(Parser)]
-#[command(version, after_help = "Exit status: 0 clean, 1 malware found, 2 error or incomplete scan")]
+#[command(version = env!("MALSCANIT_VERSION"), after_help = "Exit status: 0 clean, 1 malware found, 2 error or incomplete scan")]
 struct Args {
     /// Directories or files to scan
     paths: Vec<OsString>,

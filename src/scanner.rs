@@ -143,9 +143,15 @@ impl Scanner {
                 true => rules::NOISY.rules(dir)?.into_iter().map(|r| r.pattern).collect(),
                 false => HashSet::new(),
             };
+            let descriptions = rules::Descriptions::load(dir)?;
             let load = |asset: rules::Asset| -> Result<Vec<Rule>> {
                 let mut rules = asset.rules(dir)?;
                 rules.retain(|r| !noisy.contains(&r.pattern));
+                for rule in &mut rules {
+                    if let Some(text) = descriptions.get(rule) {
+                        rule.comment = text.clone();
+                    }
+                }
                 Ok(rules)
             };
             let mut raw = load(rules::RAW)?;

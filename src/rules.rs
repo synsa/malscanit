@@ -30,6 +30,8 @@ pub const IRAW: Asset = asset!("definitions/patterns_iraw.txt");
 pub const REGEX: Asset = asset!("definitions/patterns_re.txt");
 /// Upstream rules that are used only with `--strict`. Optional, as below.
 pub const NOISY: Asset = asset!("definitions/noisy.txt");
+/// Plain-language descriptions of the upstream rules. Optional, as below.
+pub const DESCRIPTIONS: Asset = asset!("definitions/descriptions.txt");
 /// Rules of our own. Optional in a rules directory, so that a
 /// php-malware-scanner checkout works as one.
 pub const EXTRA_REGEX: Asset = asset!("definitions/patterns_extra_re.txt");
@@ -103,9 +105,47 @@ pub fn parse(text: &[u8]) -> Vec<Rule> {
     rules
 }
 
+/// Replaces upstream comments, which are written for developers. Keys are rules
+/// copied exactly, or `> ` and the comment above a group of rules.
+#[derive(Default)]
+pub struct Descriptions(HashMap<Vec<u8>, Vec<u8>>);
+
+impl Descriptions {
+    pub fn load(rules_dir: Option<&Path>) -> Result<Self> {
+        if !DESCRIPTIONS.is_available(rules_dir) {
+            return Ok(Self::default());
+        }
+        Ok(Self(DESCRIPTIONS.rules(rules_dir)?.into_iter().map(|r| (r.pattern, r.comment)).collect()))
+    }
+
+    fn group_key(comment: &[u8]) -> Vec<u8> {
+        [b"> ", trim(comment.strip_prefix(b"#").unwrap_or(comment))].concat()
+    }
+
+    pub fn get(&self, rule: &Rule) -> Option<&Vec<u8>> {
+        self.0.get(&rule.pattern).or_else(|| self.0.get(&Self::group_key(&rule.comment)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Upstream updates must not bring back descriptions that only developers
+    /// understand, or leave unused ones behind.
+    #[test]
+    fn every_upstream_rule_has_a_plain_description() {
+        let descriptions = Descriptions::load(None).unwrap();
+        let mut unused: std::collections::HashSet<_> = descriptions.0.keys().cloned().collect();
+        for rule in [RAW, IRAW, REGEX].iter().flat_map(|a| a.rules(None).unwrap()) {
+            let name = String::from_utf8_lossy(&rule.pattern).into_owned();
+            assert!(descriptions.get(&rule).is_some(), "add to descriptions.txt: {name}");
+            unused.remove(&rule.pattern);
+            unused.remove(&Descriptions::group_key(&rule.comment));
+        }
+        let unused: Vec<_> = unused.iter().map(|k| String::from_utf8_lossy(k)).collect();
+        assert!(unused.is_empty(), "remove from descriptions.txt: {unused:?}");
+    }
 
     #[test]
     fn parses_comments_blanks_and_duplicates() {

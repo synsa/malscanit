@@ -15,6 +15,8 @@ COPY .cargo .cargo
 # Dependencies first, in their own layer, so a rule change rebuilds quickly.
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs && ./build-all.sh && rm -r src /out
 COPY . .
+ARG COMMIT=
+ENV MALSCANIT_COMMIT=$COMMIT
 RUN touch src/lib.rs src/main.rs && ./build-all.sh
 
 FROM scratch AS artifacts
