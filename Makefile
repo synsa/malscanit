@@ -51,6 +51,10 @@ install: $(BIN) ## Build and install into BINDIR
 uninstall: ## Remove it from BINDIR
 	rm -f "$(DEST)/malscanit$(EXE)"
 
+# Run after anything in dist/ changes, so the list always matches the files.
+# Linux has sha256sum, and macOS has shasum.
+CHECKSUMS = cd dist && { command -v sha256sum >/dev/null 2>&1 && sha256sum malscanit-* || shasum -a 256 malscanit-*; } > SHA256SUMS
+
 macos: ## dist/: macOS program for Apple and Intel chips (needs a Mac)
 	rustup target add aarch64-apple-darwin x86_64-apple-darwin
 	$(CARGO) build --release --locked --target aarch64-apple-darwin
@@ -58,6 +62,7 @@ macos: ## dist/: macOS program for Apple and Intel chips (needs a Mac)
 	mkdir -p dist
 	lipo -create -output dist/malscanit-macos-universal \
 	  target/aarch64-apple-darwin/release/malscanit target/x86_64-apple-darwin/release/malscanit
+	$(CHECKSUMS)
 
 # Both come out of one container build.
 linux: cross ## dist/: static Linux programs (needs podman or docker)
@@ -67,12 +72,13 @@ cross:
 	mkdir -p dist
 	id=$$($(ENGINE) create $(IMAGE)-artifacts /none) && \
 	  { $(ENGINE) cp "$$id:/." dist/; status=$$?; $(ENGINE) rm "$$id" >/dev/null; exit $$status; }
+	$(CHECKSUMS)
 
 image: ## Container image, tagged IMAGE (needs podman or docker)
 	$(ENGINE) build --build-arg COMMIT=$(COMMIT) --target image -t $(IMAGE) -f Containerfile .
 
-dist: macos cross ## Everything for release, with checksums
-	cd dist && shasum -a 256 malscanit-* > SHA256SUMS && cat SHA256SUMS
+dist: macos cross ## Everything for release
+	@cat dist/SHA256SUMS
 
 clean: ## Delete build output
 	$(CARGO) clean
