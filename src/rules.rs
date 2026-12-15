@@ -28,6 +28,8 @@ macro_rules! asset {
 pub const RAW: Asset = asset!("definitions/patterns_raw.txt");
 pub const IRAW: Asset = asset!("definitions/patterns_iraw.txt");
 pub const REGEX: Asset = asset!("definitions/patterns_re.txt");
+/// Upstream rules that are used only with `--strict`. Optional, as below.
+pub const NOISY: Asset = asset!("definitions/noisy.txt");
 /// Rules of our own. Optional in a rules directory, so that a
 /// php-malware-scanner checkout works as one.
 pub const EXTRA_REGEX: Asset = asset!("definitions/patterns_extra_re.txt");
@@ -110,6 +112,16 @@ mod tests {
         let rules = parse(b"# one\nfoo \r\n\n#two\nbar\n #x\nfoo\n");
         let seen: Vec<_> = rules.iter().map(|r| (&r.pattern[..], &r.comment[..])).collect();
         assert_eq!(seen, [(&b"foo"[..], &b"#two"[..]), (b"bar", b"#two"), (b"#x", b"#two")]);
+    }
+
+    /// Catches entries left behind when the upstream files are updated.
+    #[test]
+    fn noisy_rules_exist() {
+        let all: Vec<_> = [RAW, IRAW, REGEX].iter().flat_map(|a| a.rules(None).unwrap()).collect();
+        for noisy in NOISY.rules(None).unwrap() {
+            let name = String::from_utf8_lossy(&noisy.pattern);
+            assert!(all.iter().any(|r| r.pattern == noisy.pattern), "not an upstream rule: {name}");
+        }
     }
 
     #[test]

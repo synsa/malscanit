@@ -28,6 +28,8 @@ pub struct Options {
     pub no_stop: bool,
     pub base64: bool,
     pub extra_check: bool,
+    /// Also use the rules listed in `definitions/noisy.txt`.
+    pub strict: bool,
     pub entropy_threshold: Option<f64>,
     pub structure: bool,
     /// Where to read signatures; `None` uses the ones in the binary.
@@ -47,6 +49,7 @@ impl Default for Options {
             no_stop: false,
             base64: false,
             extra_check: false,
+            strict: false,
             entropy_threshold: None,
             structure: false,
             rules_dir: None,
@@ -137,17 +140,26 @@ impl Scanner {
             let sets = sets.iter().map(|a| LiteralSet::new(a.rules(dir)?, false)).collect::<Result<_>>()?;
             (sets, None, None)
         } else {
-            let mut raw = rules::RAW.rules(dir)?;
+            let noisy: HashSet<Vec<u8>> = match !options.strict && rules::NOISY.is_available(dir) {
+                true => rules::NOISY.rules(dir)?.into_iter().map(|r| r.pattern).collect(),
+                false => HashSet::new(),
+            };
+            let load = |asset: rules::Asset| -> Result<Vec<Rule>> {
+                let mut rules = asset.rules(dir)?;
+                rules.retain(|r| !noisy.contains(&r.pattern));
+                Ok(rules)
+            };
+            let mut raw = load(rules::RAW)?;
             if options.extra_check {
                 let extra = |p: &[u8]| Rule { pattern: p.to_vec(), comment: b"# ".to_vec() };
                 raw.extend([extra(b"googleBot"), extra(b"htaccess")]);
             }
-            let sets = vec![LiteralSet::new(raw, false)?, LiteralSet::new(rules::IRAW.rules(dir)?, true)?];
+            let sets = vec![LiteralSet::new(raw, false)?, LiteralSet::new(load(rules::IRAW)?, true)?];
             let extra = match rules::EXTRA_REGEX.is_available(dir) {
                 true => Some(RegexSet::new(rules::EXTRA_REGEX.rules(dir)?)?),
                 false => None,
             };
-            (sets, extra, Some(RegexSet::new(rules::REGEX.rules(dir)?)?))
+            (sets, extra, Some(RegexSet::new(load(rules::REGEX)?)?))
         };
         Ok(Self { options, whitelist, literals, extra, regexes })
     }
@@ -381,6 +393,16 @@ mod tests {
             ("", "a", false),
         ] {
             assert_eq!(path_matches(path.as_bytes(), pattern.as_bytes()), want, "{path} {pattern}");
+        }
+    }
+
+    #[test]
+    fn strict_adds_the_noisy_rules() {
+        for (strict, want) in [(false, 0), (true, 1)] {
+            let options = Options { strict, ..Options::default() };
+            let scanner = Scanner::new(options, Whitelist::default()).unwrap();
+            let Outcome::Scanned { matches, .. } = scanner.scan_content(b"<?php echo php_uname();", 0) else { panic!() };
+            assert_eq!(matches.len(), want);
         }
     }
 

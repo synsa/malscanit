@@ -1,0 +1,30 @@
+# Rules from patterns_raw.txt, patterns_iraw.txt and patterns_re.txt that mostly match
+# ordinary code. They are used only with --strict. Copy each one exactly.
+
+# Used by backup, caching and HTTP libraries
+php_uname()
+php_uname\(["'asrvm]+\)
+/etc/passwd
+
+# Hides errors from a normal function call
+@preg_replace
+
+# Passes one variable function to another; common in HTTP middleware
+\$[a-z0-9_]+\(\$[a-z0-9_]+\(
+
+# Names of security companies. Phishing kits block them, but so do ban lists, and
+# avira is also a font.
+abovenet
+avira
+bitdefender
+comodo
+cyveillance
+kaspersky
+internap
+mcafee
+netcraft
+oneandone
+opendns
+phishtank
+sophos
+surfright

@@ -50,6 +50,9 @@ struct Args {
     /// Also flag googleBot and htaccess
     #[arg(short = 'x', long, help_heading = "Detection")]
     extra_check: bool,
+    /// Also use rules that often match ordinary code
+    #[arg(long, help_heading = "Detection")]
+    strict: bool,
     /// Report every match, not just the first
     #[arg(short = 's', long, help_heading = "Detection")]
     no_stop: bool,
@@ -176,6 +179,7 @@ fn run(args: Args) -> Result<u8> {
         no_stop: args.no_stop,
         base64: args.base64,
         extra_check: args.extra_check,
+        strict: args.strict,
         entropy_threshold: args.entropy_threshold.or(args.entropy.then_some(5.3)),
         structure: args.ast,
         rules_dir: args.rules_dir,

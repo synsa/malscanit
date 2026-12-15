@@ -8,7 +8,7 @@ Rust because it reads files that attackers may have written.
 
 ```bash
 malscanit -k -c -L /path/to/site             # only problems, with the reason and line
-malscanit -k -p -L -s --entropy --ast <site> # every check, every match; more false alarms
+malscanit -k -c -L -s --strict --entropy --ast <site>  # every check, every match; more false alarms
 malscanit -j 6.4.1 -k -w -c /path/to/blog    # skip unmodified WordPress core files
 malscanit --json -k <site>                   # one JSON object per file
 ```
@@ -55,6 +55,7 @@ cargo test
 | `definitions/patterns_iraw.txt` | text, ignoring ASCII case |
 | `definitions/patterns_re.txt` | PCRE2 regex, with PHP's `/im` flags |
 | `definitions/patterns_extra_re.txt` | our own rules, same format; checked first |
+| `definitions/noisy.txt` | rules from the files above that are used only with `--strict` |
 | `base64_patterns/*.txt` | exact text, used only with `-b` |
 | `whitelist.txt` | MD5 of known-good files |
 
@@ -71,6 +72,8 @@ cookie, hiding errors with `ini_set`, and redirects based on the referrer.
 ## Differences from php-malware-scanner
 
 - It has about 50 extra rules.
+- 19 original rules that mostly match ordinary code are off unless you pass `--strict`.
+  Use it when you already suspect a site is infected.
 - Files are scanned in parallel. Output order is always the same.
 - `--ast` needs no PHP library. It works on tokens rather than a full parse tree, so
   results can differ in unusual code. It reports at most 1,000 hits per file.
