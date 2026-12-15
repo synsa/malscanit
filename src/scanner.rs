@@ -124,16 +124,18 @@ pub struct Scanner {
     options: Options,
     whitelist: Whitelist,
     literals: Vec<LiteralSet>,
+    /// Our own rules; checked first because their comments say what was found.
+    extra: Option<RegexSet>,
     regexes: Option<RegexSet>,
 }
 
 impl Scanner {
     pub fn new(options: Options, whitelist: Whitelist) -> Result<Self> {
         let dir = options.rules_dir.as_deref();
-        let (literals, regexes) = if options.base64 {
+        let (literals, extra, regexes) = if options.base64 {
             let sets = [rules::BASE64_FUNCTIONS, rules::BASE64_KEYWORDS];
             let sets = sets.iter().map(|a| LiteralSet::new(a.rules(dir)?, false)).collect::<Result<_>>()?;
-            (sets, None)
+            (sets, None, None)
         } else {
             let mut raw = rules::RAW.rules(dir)?;
             if options.extra_check {
@@ -141,9 +143,13 @@ impl Scanner {
                 raw.extend([extra(b"googleBot"), extra(b"htaccess")]);
             }
             let sets = vec![LiteralSet::new(raw, false)?, LiteralSet::new(rules::IRAW.rules(dir)?, true)?];
-            (sets, Some(RegexSet::new(rules::REGEX.rules(dir)?)?))
+            let extra = match rules::EXTRA_REGEX.is_available(dir) {
+                true => Some(RegexSet::new(rules::EXTRA_REGEX.rules(dir)?)?),
+                false => None,
+            };
+            (sets, extra, Some(RegexSet::new(rules::REGEX.rules(dir)?)?))
         };
-        Ok(Self { options, whitelist, literals, regexes })
+        Ok(Self { options, whitelist, literals, extra, regexes })
     }
 
     /// Runs every enabled check on `content`.
@@ -167,6 +173,12 @@ impl Scanner {
 
         let mut found = false;
         let mut incomplete_checks = 0;
+        if let Some(set) = &self.extra {
+            incomplete_checks += set.find(content, &mut |r, at| {
+                found = true;
+                record(r, at)
+            });
+        }
         for set in &self.literals {
             if !found || no_stop {
                 set.find(content, &mut |r, at| {
@@ -178,7 +190,7 @@ impl Scanner {
         if let Some(set) = &self.regexes
             && (!found || no_stop)
         {
-            incomplete_checks = set.find(content, &mut record);
+            incomplete_checks += set.find(content, &mut record);
         }
         if let Some(threshold) = self.options.entropy_threshold
             && (matches.is_empty() || no_stop)
@@ -385,6 +397,6 @@ mod tests {
         assert_eq!(scan(b"<?php echo 1;"), (false, vec![]));
         let (_, matches) = scan(b"<?php\n@eval($_POST['x']);");
         assert_eq!((matches.len(), matches[0].line), (1, 2));
-        assert_eq!(matches[0].pattern, b"@eval($_POST['");
+        assert_eq!(matches[0].comment, b"# Request data run as code or as a shell command");
     }
 }

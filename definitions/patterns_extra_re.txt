@@ -1,0 +1,150 @@
+# Rules added to php-malware-scanner's own. Same format as patterns_re.txt.
+# Each comment is shown to the person running the scan, so say what was found.
+# Every rule needs a sample in tests/signatures/malicious.txt that it matches.
+
+# Request data run as code or as a shell command
+(?<![\w$>:])(?:eval|assert|system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec)(?:\s|/\*[^*]{0,60}\*/)*\(\s*(?:@|\w+\s*\(\s*){0,5}[\"{]{0,2}\$\{?_(?:GET|POST|REQUEST|COOKIE|SESSION|SERVER\s*\[\s*['\"]HTTP_(?!HOST|USER_AGENT|REFERER))
+
+# Request data compiled into a function
+create_function\s*\([^,;]{0,60},\s*(?:@|\w+\s*\(\s*){0,5}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b
+
+# Request data in a backtick shell command
+(?:\b(?:echo|print|return)|[=(@])\s*`[^`\n]{0,200}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b[^`\n]{0,200}`
+
+# Request data used as a function name
+\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\s*(?:\[[^\]\n]{1,40}\]){1,2}\(
+
+# Request data used as a callback
+(?<![\w$>:])(?:call_user_func(?:_array)?|array_map|register_shutdown_function|register_tick_function|forward_static_call)\s*\(\s*(?:@|\w+\s*\(\s*){0,3}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b
+
+# Request data used as a callback
+(?<![\w$>:])(?:array_filter|array_walk|array_reduce|u[ak]?sort|iterator_apply)\s*\((?:\s*\.\.\.\s*\$\{?_(?:GET|POST|REQUEST|COOKIE)\b|[^;]{1,120},\s*(?:@|\w+\s*\(\s*){0,3}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b[^;,]{0,60}\)\s*;)
+
+# Dangerous function hidden behind a callback
+(?<![\w$>:])(?:call_user_func(?:_array)?|array_map|register_shutdown_function|ReflectionFunction)\s*\(\s*['"](?:eval|assert|system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec)['\"]
+
+# Dangerous function hidden behind a callback
+(?<![\w$>:])(?:array_filter|array_walk|array_reduce|u[ak]?sort)\s*\([^;]{1,120},\s*['"](?:eval|assert|system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec)['\"]\s*\)
+
+# Request data run through preg_replace /e
+(?:preg_replace|preg_filter)\s*\(\s*(['\"])([/#~|!@%]).{0,80}?\2[a-z]*e[a-z]*\1\s*,[^;]{0,60}(?:\$\{?_(?:GET|POST|REQUEST|COOKIE)\b|base64_decode|gzinflate)
+
+# mb_ereg_replace with the e modifier runs code
+mb_eregi?_replace\s*\([^;]{1,200},\s*['\"][imxlsz]*e[imxlsz]*['\"]\s*\)
+
+# HTTP headers run as code
+(?s)(?:getallheaders|apache_request_headers)\s*\(\s*\).{0,300}?(?<![\w$>:])(?:eval|assert|system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec)\s*\(\s*@?\$\w+\s*\[
+
+# Decoded data run by a later eval
+(?s)(\$\w+)\s*=\s*@?(?:\w+\s*\(\s*){0,4}(?:base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\([^;]*+;.{0,300}?(?<![\w$>:])(?:eval|assert)\s*\(\s*(?:['\"]\s*\?>\s*['\"]\s*\.\s*)?\1\s*\)
+
+# eval inside an __invoke wrapper
+__invoke\s*\([^)]{0,60}\)\s*\{\s*@?\s*(?:return\s+)?@?eval\s*\(
+
+# Includes a file chosen by the request
+(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*@?[\"{]{0,2}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b
+
+# Includes code from a URL, temporary folder or stream
+(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*['\"](?:data:|php://(?:input|filter)|(?:https?|ftp)://|/tmp/|/var/tmp/|/dev/shm/)
+
+# Includes code from an image or icon file
+(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*[^;\n]{0,120}\.(?:ico|jpe?g|png|gif|bmp|webp)['\"]\s*\)?\s*;
+
+# Function name hidden by str_rot13
+str_rot13\s*\(\s*['"](?:nffreg|flfgrz|furyy_rkrp|cnffgueh|onfr64_qrpbqr|tmvasyngr|tmhapbzcerff|perngr_shapgvba|fge_ebg13|cebp_bcra|cbcra|riny|rkrp)['\"]
+
+# Function name hidden by strrev
+strrev\s*\(\s*['"](?:tressa|metsys|cexe_llehs|urhtssap|edoced_46esab|etalfnizg|sserpmocnuzg|noitcnuf_etaerc|31tor_rts|nepo_corp|nepop|lave|cexe)['\"]
+
+# Function name hidden by base64
+base64_decode\s*\(\s*['"](?:YXNzZXJ0|c3lzdGVt|c2hlbGxfZXhlYw|cGFzc3RocnU|YmFzZTY0X2RlY29kZQ|Z3ppbmZsYXRl|Z3p1bmNvbXByZXNz|Y3JlYXRlX2Z1bmN0aW9u|c3RyX3JvdDEz|cHJvY19vcGVu|cG9wZW4|ZXZhbA|ZXhlYw)={0,2}['\"]
+
+# Function name hidden by hex
+(?:hex2bin\s*\(\s*|pack\s*\(\s*['"]H\*['\"]\s*,\s*)['"](?:617373657274|73797374656d|7368656c6c5f65786563|7061737374687275|6261736536345f6465636f6465|677a696e666c617465|677a756e636f6d7072657373|6372656174655f66756e6374696f6e|7374725f726f743133|70726f635f6f70656e|706f70656e|6576616c|65786563)['\"]
+
+# Function name split into joined strings
+['"](?:(?!assert)a(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?t|(?!system)s(?:['"]\s*\.\s*['"])?y(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?m|(?!shell_exec)s(?:['"]\s*\.\s*['"])?h(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?l(?:['"]\s*\.\s*['"])?l(?:['"]\s*\.\s*['"])?_(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?x(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?c|(?!passthru)p(?:['"]\s*\.\s*['"])?a(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?h(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?u|(?!base64_decode)b(?:['"]\s*\.\s*['"])?a(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?6(?:['"]\s*\.\s*['"])?4(?:['"]\s*\.\s*['"])?_(?:['"]\s*\.\s*['"])?d(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?c(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?d(?:['"]\s*\.\s*['"])?e|(?!gzinflate)g(?:['"]\s*\.\s*['"])?z(?:['"]\s*\.\s*['"])?i(?:['"]\s*\.\s*['"])?n(?:['"]\s*\.\s*['"])?f(?:['"]\s*\.\s*['"])?l(?:['"]\s*\.\s*['"])?a(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?e|(?!gzuncompress)g(?:['"]\s*\.\s*['"])?z(?:['"]\s*\.\s*['"])?u(?:['"]\s*\.\s*['"])?n(?:['"]\s*\.\s*['"])?c(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?m(?:['"]\s*\.\s*['"])?p(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?s(?:['"]\s*\.\s*['"])?s|(?!create_function)c(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?a(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?_(?:['"]\s*\.\s*['"])?f(?:['"]\s*\.\s*['"])?u(?:['"]\s*\.\s*['"])?n(?:['"]\s*\.\s*['"])?c(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?i(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?n|(?!str_rot13)s(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?_(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?t(?:['"]\s*\.\s*['"])?1(?:['"]\s*\.\s*['"])?3|(?!proc_open)p(?:['"]\s*\.\s*['"])?r(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?c(?:['"]\s*\.\s*['"])?_(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?p(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?n|(?!popen)p(?:['"]\s*\.\s*['"])?o(?:['"]\s*\.\s*['"])?p(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?n|(?!eval)e(?:['"]\s*\.\s*['"])?v(?:['"]\s*\.\s*['"])?a(?:['"]\s*\.\s*['"])?l|(?!exec)e(?:['"]\s*\.\s*['"])?x(?:['"]\s*\.\s*['"])?e(?:['"]\s*\.\s*['"])?c)['\"]
+
+# String padded with junk that str_replace removes
+str_replace\s*\(\s*(['\"])([^'\"\n]{1,12})\1\s*,\s*(['\"])\3\s*,\s*(['\"])(?:(?!\4|\2)[^\n])*+(?:\2(?:(?!\4|\2)[^\n])*+){3,}\4
+
+# Text written as hex escapes to hide it
+\"(?:\\x(?:4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9a]|3[0-9])){5,}
+
+# Variable name written with escapes to hide it
+\$\{\s*\"[^\"\n}]{0,40}\\(?:x[0-9a-f]{2}|[0-7]{2,3})
+
+# Code built by XOR-ing strings
+(?:\(?\s*['\"][^'\"\n]{1,12}['\"]\s*\^\s*['\"][^'\"\n]{1,12}['\"]\s*\)?\s*\.\s*){2,}
+
+# Code built without letters
+(?:\$_{2,}\s*\+\+\s*;\s*){2,}
+
+# Code scrambled with goto
+(?s)(?:\bgoto\s+\w+\s*;\s*\w+\s*:(?!:).{0,600}?){3,}
+
+# Downloads or decodes data into a PHP file
+file_put_contents\s*\([^;]{0,200}\.ph(?:p\d?|tml|ar)['\"]\s*,[^;]{0,60}(?:base64_decode|gzinflate|curl_exec|file_get_contents\s*\(\s*['\"](?:https?|ftp):|\$_(?:GET|POST|REQUEST|COOKIE))
+
+# Writes request data to a file named by the request
+(?:file_put_contents|fopen)\s*\(\s*@?\$\{?_(?:GET|POST|REQUEST|COOKIE)\b\s*\[[^\]\n]{1,40}\]\s*,\s*(?:@|\w+\s*\(\s*){0,4}(?:\$\{?_(?:GET|POST|REQUEST|COOKIE)\b|['\"][wax])
+
+# Copies a remote file to a PHP file
+(?<![\w$>:])copy\s*\(\s*['\"](?:https?|ftp)://[^;]{1,200}\.ph(?:p\d?|tml|ar)['\"]\s*\)
+
+# Upload saved under any name the visitor chooses
+(?<![\w$>:])(?:copy|move_uploaded_file)\s*\(\s*\$_FILES[^,;]{1,60}tmp_name['\"]?\s*\]\s*,\s*\$_FILES[^,;)]{1,60}\[\s*['\"]?name['\"]?\s*\]\s*\)
+
+# Reverse shell
+/dev/tcp/[\w.$\"'{}]+/[\d$\"']|\bmkfifo\s+/tmp/|/bin/(?:ba|z|da)?sh\s+-i\b|\bnc(?:at)?\s+(?:-\w+\s+)*-e\s+/bin/
+
+# Bypasses disable_functions
+putenv\s*\(\s*['\"]LD_PRELOAD|FFI\s*::\s*cdef\s*\([^;]{0,200}\b(?:system|popen|exec\w*)\s*\(
+
+# WordPress: logs a visitor in as the first administrator
+if\s*\([^{;]{0,200}\$_(?:GET|POST|REQUEST|COOKIE)[^{;]{0,200}\)\s*\{[^}]{0,300}wp_set_auth_cookie\s*\(\s*['\"]?1\b
+
+# WordPress: creates an account with a built-in password
+wp_create_user\s*\(\s*['\"][^'\"\n]+['\"]\s*,\s*['\"][^'\"\n]+['\"]
+
+# WordPress: hides a user from the admin list
+(?s)pre_user_query.{0,800}?user_login\s*(?:!=|<>|NOT\s+(?:LIKE|IN))
+
+# WordPress: hides a plugin from the admin list
+(?s)['\"]all_plugins['\"].{0,500}?unset\s*\(\s*\$\w+\s*\[\s*(?:['\"][^'\"\n]+\.php['\"]|plugin_basename)
+
+# Sends payment card details away
+(?<![\w$>:])(?:mail|file_put_contents|fwrite|curl_setopt)\s*\([^;]{0,300}\$_(?:POST|REQUEST)\s*\[\s*['\"](?:cc|card|credit_?card|payment)?_?-?(?:number|num|cvv2?|cvc|ccnum|cardnum(?:ber)?)['\"]
+
+# Built-in Telegram bot token, common in phishing kits
+api\.telegram\.org/bot\d{6,12}:[\w-]{30,}
+
+# Shows search engines different content
+(?s)(?:googlebot|bingbot).{0,300}?HTTP_USER_AGENT.{0,200}?(?:file_get_contents|curl_init|header|include)\s*\(\s*['\"](?:Location:\s*)?https?://
+
+# Web shell: Weevely
+\$kh\s*=\s*.{1,60}\$kf\s*=|\$i<\$l;\)\s*\{\s*for\s*\(\$j=0;\s*\(\$j<\$c&&\$i<\$l\)
+
+# Web shell: Behinder or Godzilla
+e45e329feb5d925b|\$payloadName\b|openssl_decrypt\s*\(\s*(?:\$post\b|file_get_contents\s*\(\s*['\"]php://input)
+
+# Web shell named in the file
+\b(?:FilesMan|WSO_VERSION|b374k|c99_?sh(?:ell|_)?|r57_?shell|p0wny|0byt3m1n1|indoxploit|ALFA_DATA)\b|\b(?:mini|gecko|alfa\s+team|marijuana|priv8|tesla|leaf\s*php)\s*\[?\s*(?:shell|mailer)\b
+
+# PHP code hidden in an image
+\A(?:GIF8[79]a|\x89PNG|\\x89PNG|\xFF\xD8\xFF)(?s:.*?)<\?php
+
+# Server config: runs a hidden or non-PHP file on every page
+auto_(?:pre|ap)pend_file\s*[=\s]\s*['\"]?[^\s'\"]*(?:/\.[\w.-]+|\.(?:ico|jpe?g|png|gif|txt|log))
+
+# Server config: runs images or text as PHP
+(?:AddType|AddHandler)\s+\S*php\S*[^\n]*\.(?:jpe?g|png|gif|ico|txt|css|js)\b
+
+# Server config: redirects search visitors to another site
+RewriteCond\s+%\{HTTP_(?:REFERER|USER_AGENT)\}[^\n]*(?:google|yahoo|bing)[^\n]*\n(?:\s*RewriteCond[^\n]*\n)*\s*RewriteRule\s+\S+\s+[\"']?https?://
+
+# JavaScript: decodes and runs hidden code
+\beval\s*\(\s*(?:window\.|self\.)?atob\s*\(
+# Variable name joined from pieces to hide it
+\$\{\s*(['"])[^'"\n]{1,20}\1\s*\.\s*['"]
+

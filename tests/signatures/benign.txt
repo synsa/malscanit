@@ -1,0 +1,56 @@
+Ordinary code that resembles the samples in malicious.txt. No added rule may match.
+=== request_input
+<?php $x = $_POST['name']; $y = (int) $_GET['id']; echo htmlspecialchars($_GET['q']);
+=== method_named_exec
+<?php $db->exec($_POST['sql_id']); $pdo->query($q); $this->system($_GET['a']); Foo::assert($_GET['b']);
+=== constant_exec
+<?php exec('convert in.png out.jpg'); $out = shell_exec('git rev-parse HEAD');
+=== function_names_in_list
+<?php $blocked = array('eval', 'system', 'exec', 'passthru'); if (function_exists('exec')) {}
+=== callbacks
+<?php usort($rows, 'compare_names'); usort($_POST['rows'], function ($a, $b) { return 1; }); array_map('trim', $_POST); array_filter($_GET); array_map('intval', $_REQUEST['ids']); call_user_func_array(array($db, 'exec'), $args);
+=== sql_backticks
+<?php $q = "UPDATE `t` SET `name`='$_POST[name]' WHERE `id`='$_POST[id]'"; $r = "INSERT INTO `a` (`b`, `c`) VALUES ('$_GET[b]', 1)";
+=== includes
+<?php include 'header.php'; require_once(dirname(__FILE__) . '/lib/a.php'); include $dir . '/b.inc'; echo '<img src="a.png">';
+=== decode_data
+<?php $data = base64_decode($row['image']); file_put_contents($dir . '/a.png', base64_decode($_POST['img'])); $s = unserialize(base64_decode($x));
+=== preg
+<?php preg_replace('/e/i', 'x', $_POST['a']); preg_replace('/[^a-z]/', '', $_GET['t']); mb_ereg_replace('e', 'a', $s);
+=== str_functions
+<?php strrev('hello'); str_rot13('hello'); str_replace(' ', '', 'a b'); str_replace(array('a'), '', $x); str_replace('-', '', $date);
+=== string_concat
+<?php $a = 'ex' . 'ample'; $b = 'sys' . $x; $c = 'a' . 'b';
+=== upload
+<?php move_uploaded_file($_FILES['f']['tmp_name'], $dir . '/' . basename($_FILES['f']['name']));
+=== template_cache
+<?php file_put_contents($cache . '/tpl.php', '<?php return ' . var_export($data, true) . ';'); fopen($_SERVER['DOCUMENT_ROOT'] . '/a.txt', 'r');
+=== binary_strings
+<?php $bom = "\xEF\xBB\xBF"; $k = "\x00\x01\x02\x03\x04\x05"; $esc = "\x1b[0m";
+=== wordpress
+<?php $id = wp_create_user($login, $pass, $email); wp_set_auth_cookie($user->ID, true); add_filter('all_plugins', 'my_filter'); add_action('pre_user_query', 'sort_users');
+=== analytics
+<?php $bots = array('googlebot', 'bingbot'); $ua = $_SERVER['HTTP_USER_AGENT']; header('Location: /home');
+=== checkout
+<?php mail($to, 'Order', $_POST['message']); $card = $_POST['card_number']; $gateway->charge($card);
+=== telegram
+<?php $url = 'https://api.telegram.org/bot' . TELEGRAM_TOKEN . '/sendMessage';
+=== htaccess
+RewriteEngine On
+RewriteCond %{HTTPS} off
+RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule . /index.php [L]
+AddHandler application/x-httpd-php74 .php
+php_value auto_prepend_file '/home/u/wordfence-waf.php'
+=== goto
+<?php retry: $n++; if ($n < 3) { goto retry; } echo A::B; $x = $y ? 1 : 2;
+=== bitwise
+<?php $a = $b ^ $c; $s = 'a' . 'b'; $x = $i++ ^ 3; __('Save', 'x');
+=== comments
+<?php // see /bin/sh and include http://example.com/a.php for the system (request) docs
+/* eval is dangerous */
+=== javascript
+<script>var x = atob(data); JSON.parse(atob(s)); evaluate(atob(s));</script>
+=== gif_word
+<?php if (substr($d, 0, 6) == 'GIF89a') { $type = 'gif'; }

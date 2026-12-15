@@ -7,10 +7,17 @@ Rust because it reads files that attackers may have written.
 ## Use
 
 ```bash
-malscanit -k -p -L /path/to/site             # only problems, with the rule and line
+malscanit -k -c -L /path/to/site             # only problems, with the reason and line
 malscanit -k -p -L -s --entropy --ast <site> # every check, every match; more false alarms
 malscanit -j 6.4.1 -k /path/to/blog          # skip unmodified WordPress core files
 malscanit --json -k <site>                   # one JSON object per file
+```
+
+Only `.php` files are scanned by default. Malware also hides in other files, so for a
+full check of a customer's site use:
+
+```bash
+malscanit -k -c -L -e php -e phtml -e php5 -e php7 -e phar -e inc -e ico -e htaccess -e ini /path/to/site
 ```
 
 `malscanit --help` lists every option. It only reads the site and never changes it.
@@ -47,6 +54,7 @@ cargo test
 | `definitions/patterns_raw.txt` | exact text |
 | `definitions/patterns_iraw.txt` | text, ignoring ASCII case |
 | `definitions/patterns_re.txt` | PCRE2 regex, with PHP's `/im` flags |
+| `definitions/patterns_extra_re.txt` | our own rules, same format; checked first |
 | `base64_patterns/*.txt` | exact text, used only with `-b` |
 | `whitelist.txt` | MD5 of known-good files |
 
@@ -54,8 +62,15 @@ One pattern per line. A line starting with `#` is a comment, shown by `-c` for t
 patterns below it. Rebuild after editing, or load the files at run time with
 `--rules-dir <dir>`. A php-malware-scanner checkout works as that directory.
 
+Put new rules in `patterns_extra_re.txt`, so the other files can be updated from
+php-malware-scanner. Each one needs a sample in `tests/signatures/malicious.txt`, and
+`tests/signatures/benign.txt` holds ordinary code that must not match. Some techniques
+are left out because normal sites use them too: `extract($_REQUEST)`, `unserialize` on a
+cookie, hiding errors with `ini_set`, and redirects based on the referrer.
+
 ## Differences from php-malware-scanner
 
+- It has about 50 extra rules.
 - Files are scanned in parallel. Output order is always the same.
 - `--ast` needs no PHP library. It works on tokens rather than a full parse tree, so
   results can differ in unusual code. It reports at most 1,000 hits per file.
@@ -81,6 +96,7 @@ src/rules.rs           signature files
 src/whitelist.rs       MD5 lists and downloads
 src/report.rs          text and JSON output
 tests/cli.rs           end-to-end tests
+tests/signatures.rs    checks our own rules against samples
 tests/parity.sh        compares results with the PHP scanner
 ```
 

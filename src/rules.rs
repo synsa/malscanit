@@ -28,6 +28,9 @@ macro_rules! asset {
 pub const RAW: Asset = asset!("definitions/patterns_raw.txt");
 pub const IRAW: Asset = asset!("definitions/patterns_iraw.txt");
 pub const REGEX: Asset = asset!("definitions/patterns_re.txt");
+/// Rules of our own. Optional in a rules directory, so that a
+/// php-malware-scanner checkout works as one.
+pub const EXTRA_REGEX: Asset = asset!("definitions/patterns_extra_re.txt");
 pub const BASE64_FUNCTIONS: Asset = asset!("base64_patterns/php_functions.txt");
 pub const BASE64_KEYWORDS: Asset = asset!("base64_patterns/php_keywords.txt");
 pub const WHITELIST: Asset = asset!("whitelist.txt");
@@ -42,6 +45,10 @@ impl Asset {
                 std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()).into())
             }
         }
+    }
+
+    pub fn is_available(&self, rules_dir: Option<&Path>) -> bool {
+        rules_dir.is_none_or(|dir| dir.join(self.name).exists())
     }
 
     pub fn rules(&self, rules_dir: Option<&Path>) -> Result<Vec<Rule>> {
@@ -107,7 +114,7 @@ mod tests {
 
     #[test]
     fn embedded_files_load() {
-        for asset in [RAW, IRAW, REGEX, BASE64_FUNCTIONS, BASE64_KEYWORDS] {
+        for asset in [RAW, IRAW, REGEX, EXTRA_REGEX, BASE64_FUNCTIONS, BASE64_KEYWORDS] {
             assert!(!asset.rules(None).unwrap().is_empty());
         }
         assert!(RAW.rules(Some(Path::new("/nonexistent"))).is_err());
