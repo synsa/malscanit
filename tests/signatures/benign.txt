@@ -54,3 +54,11 @@ php_value auto_prepend_file '/home/u/wordfence-waf.php'
 <script>var x = atob(data); JSON.parse(atob(s)); evaluate(atob(s));</script>
 === gif_word
 <?php if (substr($d, 0, 6) == 'GIF89a') { $type = 'gif'; }
+=== wordpress_nested_arguments
+<?php $t = array_unique( array_filter( array_map( 'trim', explode( ',', strtolower( wp_unslash( $_REQUEST['s'] ) ) ) ) ) );
+$i = isset( $_POST['g'] ) ? array_filter( explode( ',', wc_clean( $_POST['g'] ) ) ) : array();
+=== wordpress_include_lookalikes
+<?php $feed_icon = includes_url( 'images/rss.png' );
+$icon = plugin_url() . '/includes/gateways/paypal/assets/images/paypal.png' ;
+// For dynamic population we require $_GET.
+// Does not include "http://" or "https://".

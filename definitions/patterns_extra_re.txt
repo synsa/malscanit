@@ -18,7 +18,7 @@ create_function\s*\([^,;]{0,60},\s*(?:@|\w+\s*\(\s*){0,5}\$\{?_(?:GET|POST|REQUE
 (?<![\w$>:])(?:call_user_func(?:_array)?|array_map|register_shutdown_function|register_tick_function|forward_static_call)\s*\(\s*(?:@|\w+\s*\(\s*){0,3}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b
 
 # Request data used as a callback
-(?<![\w$>:])(?:array_filter|array_walk|array_reduce|u[ak]?sort|iterator_apply)\s*\((?:\s*\.\.\.\s*\$\{?_(?:GET|POST|REQUEST|COOKIE)\b|[^;]{1,120},\s*(?:@|\w+\s*\(\s*){0,3}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b[^;,]{0,60}\)\s*;)
+(?<![\w$>:])(?:array_filter|array_walk|array_reduce|u[ak]?sort|iterator_apply)\s*\((?:\s*\.\.\.\s*\$\{?_(?:GET|POST|REQUEST|COOKIE)\b|\s*(?:[^(),;]++|(?<args>\((?:[^()]++|(?&args))*+\)))++,\s*(?:@|\w+\s*\(\s*){0,3}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b[^;,]{0,60}\)\s*;)
 
 # Dangerous function hidden behind a callback
 (?<![\w$>:])(?:call_user_func(?:_array)?|array_map|register_shutdown_function|ReflectionFunction)\s*\(\s*['"](?:eval|assert|system|passthru|shell_exec|exec|popen|proc_open|pcntl_exec)['\"]
@@ -42,13 +42,13 @@ mb_eregi?_replace\s*\([^;]{1,200},\s*['\"][imxlsz]*e[imxlsz]*['\"]\s*\)
 __invoke\s*\([^)]{0,60}\)\s*\{\s*@?\s*(?:return\s+)?@?eval\s*\(
 
 # Includes a file chosen by the request
-(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*@?[\"{]{0,2}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b
+(?<![\w$>:])(?:include|require)(?:_once)?\b\s*\(?\s*@?[\"{]{0,2}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b\s*\}?\s*\[
 
 # Includes code from a URL, temporary folder or stream
-(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*['\"](?:data:|php://(?:input|filter)|(?:https?|ftp)://|/tmp/|/var/tmp/|/dev/shm/)
+(?<![\w$>:])(?:include|require)(?:_once)?\b\s*\(?\s*['\"](?:data:|php://(?:input|filter)|(?:https?|ftp)://[\w$]|/tmp/|/var/tmp/|/dev/shm/)
 
 # Includes code from an image or icon file
-(?<![\w$>:])(?:include|require)(?:_once)?\s*\(?\s*[^;\n]{0,120}\.(?:ico|jpe?g|png|gif|bmp|webp)['\"]\s*\)?\s*;
+(?<![\w$>:])(?:include|require)(?:_once)?\b\s*\(?\s*[^;\n]{0,120}\.(?:ico|jpe?g|png|gif|bmp|webp)['\"]\s*\)?\s*;
 
 # Function name hidden by str_rot13
 str_rot13\s*\(\s*['"](?:nffreg|flfgrz|furyy_rkrp|cnffgueh|onfr64_qrpbqr|tmvasyngr|tmhapbzcerff|perngr_shapgvba|fge_ebg13|cebp_bcra|cbcra|riny|rkrp)['\"]

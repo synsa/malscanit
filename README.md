@@ -9,7 +9,7 @@ Rust because it reads files that attackers may have written.
 ```bash
 malscanit -k -c -L /path/to/site             # only problems, with the reason and line
 malscanit -k -p -L -s --entropy --ast <site> # every check, every match; more false alarms
-malscanit -j 6.4.1 -k /path/to/blog          # skip unmodified WordPress core files
+malscanit -j 6.4.1 -k -w -c /path/to/blog    # skip unmodified WordPress core files
 malscanit --json -k <site>                   # one JSON object per file
 ```
 
