@@ -1,0 +1,390 @@
+//! Directory walk, worker threads and the checks run on each file.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::ops::ControlFlow;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+
+use crate::matcher::{LiteralSet, RegexSet, find_high_entropy_string};
+use crate::php_structure::find_suspicious;
+use crate::rules::{self, Rule};
+use crate::whitelist::{Md5, Whitelist, md5};
+use crate::Result;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Lowercase, with the dot.
+    pub extensions: Vec<String>,
+    pub ignore: Vec<Vec<u8>>,
+    pub scan_everything: bool,
+    pub follow_symlinks: bool,
+    pub no_stop: bool,
+    pub base64: bool,
+    pub extra_check: bool,
+    pub entropy_threshold: Option<f64>,
+    pub structure: bool,
+    /// Where to read signatures; `None` uses the ones in the binary.
+    pub rules_dir: Option<PathBuf>,
+    /// Larger files are reported as not scanned.
+    pub max_bytes: u64,
+    pub jobs: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            extensions: vec![".php".into()],
+            ignore: vec![],
+            scan_everything: false,
+            follow_symlinks: false,
+            no_stop: false,
+            base64: false,
+            extra_check: false,
+            entropy_threshold: None,
+            structure: false,
+            rules_dir: None,
+            max_bytes: 64 << 20,
+            jobs: thread::available_parallelism().map_or(1, |n| n.get()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Match {
+    pub pattern: Vec<u8>,
+    pub comment: Vec<u8>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Scanned {
+        md5: Md5,
+        /// Inode change time, in seconds since the epoch.
+        changed: i64,
+        whitelisted: bool,
+        matches: Vec<Match>,
+        /// Checks abandoned because the file hit a resource limit.
+        incomplete_checks: usize,
+    },
+    NotScanned(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileResult {
+    pub path: PathBuf,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Stats {
+    pub directories: usize,
+    pub files: usize,
+    pub infected: usize,
+    pub whitelisted: usize,
+    /// Files and directories.
+    pub not_scanned: usize,
+    pub incomplete_checks: usize,
+}
+
+/// Unanchored glob: `*` is any run of bytes, `?` any one byte.
+pub fn path_matches(path: &[u8], pattern: &[u8]) -> bool {
+    // Greedy match of "*pattern*", going back to the last star on a mismatch.
+    let pattern = [b"*", pattern, b"*"].concat();
+    let (mut i, mut j, mut star, mut mark) = (0, 0, 0, 0);
+    while i < path.len() {
+        match pattern.get(j) {
+            Some(b'*') => {
+                star = j;
+                mark = i;
+                j += 1;
+            }
+            Some(&p) if p == b'?' || p == path[i] => {
+                i += 1;
+                j += 1;
+            }
+            _ => {
+                j = star + 1;
+                mark += 1;
+                i = mark;
+            }
+        }
+    }
+    pattern[j..].iter().all(|&b| b == b'*')
+}
+
+pub struct Scanner {
+    options: Options,
+    whitelist: Whitelist,
+    literals: Vec<LiteralSet>,
+    regexes: Option<RegexSet>,
+}
+
+impl Scanner {
+    pub fn new(options: Options, whitelist: Whitelist) -> Result<Self> {
+        let dir = options.rules_dir.as_deref();
+        let (literals, regexes) = if options.base64 {
+            let sets = [rules::BASE64_FUNCTIONS, rules::BASE64_KEYWORDS];
+            let sets = sets.iter().map(|a| LiteralSet::new(a.rules(dir)?, false)).collect::<Result<_>>()?;
+            (sets, None)
+        } else {
+            let mut raw = rules::RAW.rules(dir)?;
+            if options.extra_check {
+                let extra = |p: &[u8]| Rule { pattern: p.to_vec(), comment: b"# ".to_vec() };
+                raw.extend([extra(b"googleBot"), extra(b"htaccess")]);
+            }
+            let sets = vec![LiteralSet::new(raw, false)?, LiteralSet::new(rules::IRAW.rules(dir)?, true)?];
+            (sets, Some(RegexSet::new(rules::REGEX.rules(dir)?)?))
+        };
+        Ok(Self { options, whitelist, literals, regexes })
+    }
+
+    /// Runs every enabled check on `content`.
+    pub fn scan_content(&self, content: &[u8], changed: i64) -> Outcome {
+        let hash = md5(content);
+        if self.whitelist.contains(&hash) {
+            return Outcome::Scanned { md5: hash, changed, whitelisted: true, matches: vec![], incomplete_checks: 0 };
+        }
+
+        let no_stop = self.options.no_stop;
+        let line_at = |offset: usize| content[..offset].iter().filter(|&&b| b == b'\n').count() + 1;
+        let mut matches: Vec<Match> = Vec::new();
+        let mut record = |rule: &Rule, offset: usize| {
+            matches.push(Match {
+                pattern: rule.pattern.clone(),
+                comment: rule.comment.clone(),
+                line: line_at(offset),
+            });
+            if no_stop { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+        };
+
+        let mut found = false;
+        let mut incomplete_checks = 0;
+        for set in &self.literals {
+            if !found || no_stop {
+                set.find(content, &mut |r, at| {
+                    found = true;
+                    record(r, at)
+                });
+            }
+        }
+        if let Some(set) = &self.regexes
+            && (!found || no_stop)
+        {
+            incomplete_checks = set.find(content, &mut record);
+        }
+        if let Some(threshold) = self.options.entropy_threshold
+            && (matches.is_empty() || no_stop)
+            && let Some((entropy, offset)) = find_high_entropy_string(content, threshold)
+        {
+            matches.push(Match {
+                pattern: format!("[entropy:{}]", (entropy * 100.0).round() / 100.0).into(),
+                comment: "# High-entropy string literal — possible obfuscation/encoding".into(),
+                line: line_at(offset),
+            });
+        }
+        if self.options.structure && (matches.is_empty() || no_stop) {
+            let limit = if no_stop { usize::MAX } else { 1 };
+            let (hits, complete) = find_suspicious(content);
+            incomplete_checks += usize::from(!complete && (no_stop || hits.is_empty()));
+            matches.extend(hits.into_iter().take(limit).map(|hit| Match {
+                pattern: format!("[ast:{}]", hit.kind).into(),
+                comment: [b"# ", &hit.detail[..]].concat(),
+                line: line_at(hit.offset),
+            }));
+        }
+        Outcome::Scanned { md5: hash, changed, whitelisted: false, matches, incomplete_checks }
+    }
+
+    fn open(&self, path: &Path) -> io::Result<File> {
+        // The site's owner may change files during the scan: do not hang if one
+        // becomes a FIFO, or follow it if it becomes a symlink.
+        let nofollow = if self.options.follow_symlinks { 0 } else { libc::O_NOFOLLOW };
+        OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | nofollow).open(path)
+    }
+
+    pub fn scan_file(&self, path: &Path) -> Outcome {
+        let read = || -> io::Result<(Vec<u8>, i64)> {
+            let max = self.options.max_bytes;
+            let too_big = || io::Error::other(format!("larger than --max-size ({} MB)", max >> 20));
+            let file = self.open(path)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
+            if meta.len() > max {
+                return Err(too_big());
+            }
+            let mut content = Vec::with_capacity(meta.len() as usize + 1);
+            file.take(max + 1).read_to_end(&mut content)?;
+            if content.len() as u64 > max {
+                return Err(too_big());
+            }
+            Ok((content, meta.ctime()))
+        };
+        // A bug triggered by one hostile file must not end the whole scan.
+        let scan = || read().map(|(content, changed)| self.scan_content(&content, changed));
+        match catch_unwind(AssertUnwindSafe(scan)) {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(e)) => Outcome::NotScanned(e.to_string()),
+            Err(_) => Outcome::NotScanned("internal error while scanning".into()),
+        }
+    }
+
+    fn is_wanted(&self, name: &[u8]) -> bool {
+        self.options.scan_everything
+            || name.iter().rposition(|&b| b == b'.').is_some_and(|dot| {
+                self.options.extensions.iter().any(|e| name[dot..].eq_ignore_ascii_case(e.as_bytes()))
+            })
+    }
+
+    /// Lists the files to scan, in a stable order.
+    fn collect(
+        &self,
+        roots: &[PathBuf],
+        stats: &mut Stats,
+        on_result: &mut dyn FnMut(FileResult) -> Result<()>,
+    ) -> Result<Vec<PathBuf>> {
+        let follow = self.options.follow_symlinks;
+        let mut files = Vec::new();
+        let mut visited = HashSet::new(); // breaks symlink loops
+        for root in roots {
+            let meta = fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+            if !meta.is_dir() {
+                files.push(root.clone()); // named explicitly, so any extension will do
+                continue;
+            }
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                if follow && !fs::metadata(&dir).is_ok_and(|m| visited.insert((m.dev(), m.ino()))) {
+                    continue;
+                }
+                let entries = fs::read_dir(&dir).and_then(|d| d.collect::<io::Result<Vec<_>>>());
+                let mut entries = match entries {
+                    Ok(entries) => entries,
+                    Err(e) => {
+                        stats.not_scanned += 1;
+                        on_result(FileResult { path: dir, outcome: Outcome::NotScanned(e.to_string()) })?;
+                        continue;
+                    }
+                };
+                stats.directories += 1;
+                entries.sort_unstable_by_key(|e| e.file_name());
+
+                let mut subdirs = Vec::new();
+                for entry in entries {
+                    let path = entry.path();
+                    if self.options.ignore.iter().any(|p| path_matches(path.as_os_str().as_bytes(), p)) {
+                        continue;
+                    }
+                    let kind = match entry.file_type() {
+                        Ok(t) if t.is_symlink() && !follow => continue,
+                        Ok(t) if t.is_symlink() => fs::metadata(&path).map(|m| m.file_type()),
+                        other => other,
+                    };
+                    match kind {
+                        Ok(t) if t.is_dir() => subdirs.push(path),
+                        Ok(t) if t.is_file() && self.is_wanted(entry.file_name().as_bytes()) => files.push(path),
+                        _ => {} // sockets, devices, dangling links, other extensions
+                    }
+                }
+                stack.extend(subdirs.into_iter().rev());
+            }
+        }
+        Ok(files)
+    }
+
+    /// Scans every path. `on_result` runs on the calling thread and sees files
+    /// in the same order however many jobs there are. An error from it stops
+    /// the scan.
+    pub fn run(
+        &self,
+        roots: &[PathBuf],
+        mut on_result: impl FnMut(FileResult) -> Result<()>,
+    ) -> Result<Stats> {
+        let mut stats = Stats::default();
+        let files = self.collect(roots, &mut stats, &mut on_result)?;
+        let next = AtomicUsize::new(0);
+        let (sender, receiver) = mpsc::channel();
+
+        thread::scope(|scope| {
+            for _ in 0..self.options.jobs.clamp(1, files.len().max(1)) {
+                let (sender, files, next) = (sender.clone(), &files, &next);
+                scope.spawn(move || {
+                    while let Some((i, path)) = {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        files.get(i).map(|p| (i, p))
+                    } {
+                        // Sending fails once the receiver is gone: time to stop.
+                        if sender.send((i, self.scan_file(path))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(sender);
+
+            let mut waiting = BTreeMap::new(); // finished out of order
+            let mut emitted = 0;
+            for (i, outcome) in receiver {
+                waiting.insert(i, outcome);
+                while let Some(outcome) = waiting.remove(&emitted) {
+                    stats.files += 1;
+                    match &outcome {
+                        Outcome::NotScanned(_) => stats.not_scanned += 1,
+                        Outcome::Scanned { whitelisted, matches, incomplete_checks, .. } => {
+                            stats.whitelisted += usize::from(*whitelisted);
+                            stats.infected += usize::from(!matches.is_empty());
+                            stats.incomplete_checks += incomplete_checks;
+                        }
+                    }
+                    on_result(FileResult { path: files[emitted].clone(), outcome })?;
+                    emitted += 1;
+                }
+            }
+            Ok(stats)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignore_globs_are_unanchored() {
+        for (path, pattern, want) in [
+            ("/a/cache/x.php", "/cache", true),
+            ("/a/wp-cache.php", "??-cache.php", true),
+            ("/a/b/c.php", "a*c.p", true),
+            ("/a/b.php", "cache*", false),
+            ("/a/bxphp", "b.php", false),
+            ("", "a", false),
+        ] {
+            assert_eq!(path_matches(path.as_bytes(), pattern.as_bytes()), want, "{path} {pattern}");
+        }
+    }
+
+    #[test]
+    fn content_outcomes() {
+        let mut whitelist = Whitelist::default();
+        whitelist.add_lines(b"900150983cd24fb0d6963f7d28e17f72");
+        let scanner = Scanner::new(Options::default(), whitelist).unwrap();
+        let scan = |text: &[u8]| match scanner.scan_content(text, 0) {
+            Outcome::Scanned { whitelisted, matches, .. } => (whitelisted, matches),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(scan(b"abc"), (true, vec![]));
+        assert_eq!(scan(b"<?php echo 1;"), (false, vec![]));
+        let (_, matches) = scan(b"<?php\n@eval($_POST['x']);");
+        assert_eq!((matches.len(), matches[0].line), (1, 2));
+        assert_eq!(matches[0].pattern, b"@eval($_POST['");
+    }
+}

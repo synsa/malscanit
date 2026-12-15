@@ -1,0 +1,11 @@
+//! Signature-based scanner for PHP malware. See README.md.
+
+pub mod matcher;
+pub mod php_structure;
+pub mod report;
+pub mod rules;
+pub mod scanner;
+pub mod whitelist;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;

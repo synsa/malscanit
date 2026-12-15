@@ -1,0 +1,4 @@
+# Build PCRE2 from the source bundled with the pcre2-sys crate and link it
+# statically, so the binary does not depend on the server's copy.
+[env]
+PCRE2_SYS_STATIC = "1"

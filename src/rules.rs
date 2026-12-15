@@ -1,0 +1,115 @@
+//! Signature files: one pattern per line, `#` in column 0 starts a comment.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::path::Path;
+
+use crate::Result;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub pattern: Vec<u8>,
+    /// The last comment line seen before the pattern.
+    pub comment: Vec<u8>,
+}
+
+/// A signature file, with the copy compiled into the binary.
+pub struct Asset {
+    pub name: &'static str,
+    embedded: &'static [u8],
+}
+
+macro_rules! asset {
+    ($name:literal) => {
+        Asset { name: $name, embedded: include_bytes!(concat!("../", $name)) }
+    };
+}
+
+pub const RAW: Asset = asset!("definitions/patterns_raw.txt");
+pub const IRAW: Asset = asset!("definitions/patterns_iraw.txt");
+pub const REGEX: Asset = asset!("definitions/patterns_re.txt");
+pub const BASE64_FUNCTIONS: Asset = asset!("base64_patterns/php_functions.txt");
+pub const BASE64_KEYWORDS: Asset = asset!("base64_patterns/php_keywords.txt");
+pub const WHITELIST: Asset = asset!("whitelist.txt");
+
+impl Asset {
+    /// Reads the file from `rules_dir`, or returns the embedded copy.
+    pub fn read(&self, rules_dir: Option<&Path>) -> Result<Vec<u8>> {
+        match rules_dir {
+            None => Ok(self.embedded.to_vec()),
+            Some(dir) => {
+                let path = dir.join(self.name);
+                std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()).into())
+            }
+        }
+    }
+
+    pub fn rules(&self, rules_dir: Option<&Path>) -> Result<Vec<Rule>> {
+        let rules = parse(&self.read(rules_dir)?);
+        if rules.is_empty() {
+            return Err(format!("no rules found in {}", self.name).into());
+        }
+        Ok(rules)
+    }
+}
+
+/// Trims the same bytes as PHP's `trim()`.
+fn trim(mut s: &[u8]) -> &[u8] {
+    let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0 | 0x0B);
+    while let [first, rest @ ..] = s
+        && blank(first)
+    {
+        s = rest;
+    }
+    while let [rest @ .., last] = s
+        && blank(last)
+    {
+        s = rest;
+    }
+    s
+}
+
+pub fn parse(text: &[u8]) -> Vec<Rule> {
+    let mut rules: Vec<Rule> = Vec::new();
+    let mut seen: HashMap<&[u8], usize> = HashMap::new();
+    let mut comment: &[u8] = b"";
+    for line in text.split(|&b| b == b'\n') {
+        let pattern = trim(line);
+        if pattern.is_empty() {
+            continue;
+        }
+        if line[0] == b'#' {
+            comment = pattern;
+            continue;
+        }
+        // A repeated pattern keeps its first position and its last comment.
+        match seen.entry(pattern) {
+            Entry::Occupied(e) => rules[*e.get()].comment = comment.to_vec(),
+            Entry::Vacant(e) => {
+                e.insert(rules.len());
+                rules.push(Rule { pattern: pattern.to_vec(), comment: comment.to_vec() });
+            }
+        }
+    }
+    rules
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_comments_blanks_and_duplicates() {
+        let rules = parse(b"# one\nfoo \r\n\n#two\nbar\n #x\nfoo\n");
+        let seen: Vec<_> = rules.iter().map(|r| (&r.pattern[..], &r.comment[..])).collect();
+        assert_eq!(seen, [(&b"foo"[..], &b"#two"[..]), (b"bar", b"#two"), (b"#x", b"#two")]);
+    }
+
+    #[test]
+    fn embedded_files_load() {
+        for asset in [RAW, IRAW, REGEX, BASE64_FUNCTIONS, BASE64_KEYWORDS] {
+            assert!(!asset.rules(None).unwrap().is_empty());
+        }
+        assert!(RAW.rules(Some(Path::new("/nonexistent"))).is_err());
+    }
+}
