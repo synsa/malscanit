@@ -24,7 +24,7 @@ pub fn hex(bytes: &[u8]) -> String {
 fn parse_md5(text: &[u8]) -> Option<Md5> {
     let digit = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
     let mut out = [0; 16];
-    for (byte, pair) in out.iter_mut().zip(text.get(..32)?.chunks_exact(2)) {
+    for (byte, pair) in out.iter_mut().zip(text.get(..32)?.as_chunks::<2>().0) {
         *byte = digit(pair[0])? << 4 | digit(pair[1])?;
     }
     Some(out)

@@ -6,6 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable
+      - run: make lint
   test:
     strategy:
       fail-fast: false
@@ -19,7 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup update stable && rustup default stable
-      - run: make lint
       - run: make test
       - run: make install
       - name: Scan with the installed program
