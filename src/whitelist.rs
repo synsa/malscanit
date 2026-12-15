@@ -1,13 +1,13 @@
 //! MD5 hashes of known-good files.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::Result;
+use crate::{Result, platform};
 
 pub type Md5 = [u8; 16];
 
@@ -28,6 +28,12 @@ fn parse_md5(text: &[u8]) -> Option<Md5> {
         *byte = digit(pair[0])? << 4 | digit(pair[1])?;
     }
     Some(out)
+}
+
+/// True for a released version, such as 6.4 or 6.4.1.
+pub fn is_wordpress_version(version: &str) -> bool {
+    let number = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    (2..=3).contains(&version.split('.').count()) && version.split('.').all(number)
 }
 
 #[derive(Debug, Default)]
@@ -56,9 +62,7 @@ impl Whitelist {
 
     /// Adds the checksums of a WordPress release, from api.wordpress.org.
     pub fn add_wordpress(&mut self, version: &str) -> Result<()> {
-        let parts: Vec<_> = version.split('.').collect();
-        let number = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-        if !(2..=3).contains(&parts.len()) || !parts.iter().all(number) {
+        if !is_wordpress_version(version) {
             return Err(format!("invalid WordPress version: {version}").into());
         }
         let url = format!("https://api.wordpress.org/core/checksums/1.0/?version={version}");
@@ -92,7 +96,7 @@ impl Whitelist {
         let want = published.split_whitespace().next().unwrap_or_default();
         let is_current = |data: &[u8]| hex(&Sha256::digest(data)) == want;
 
-        let file = cache_dir()?.join("whitelist.dat");
+        let file = platform::cache_dir().ok_or("no home folder to keep the combined whitelist in")?.join("whitelist.dat");
         let data = match std::fs::read(&file) {
             Ok(data) if is_current(&data) => data,
             _ => {
@@ -113,18 +117,13 @@ impl Whitelist {
 fn http_get(url: &str) -> Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
+        .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(120)))
         .user_agent("malscanit")
         .build()
         .into();
     let fetch = || agent.get(url).call()?.body_mut().with_config().limit(256 << 20).read_to_vec();
     fetch().map_err(|e| format!("cannot download {url}: {e}").into())
-}
-
-fn cache_dir() -> Result<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| h.join(".cache")));
-    Ok(base.ok_or("set HOME or XDG_CACHE_HOME to use --combined-whitelist")?.join("malscanit"))
 }
 
 /// Writes through a temporary file, so readers never see a partial one.

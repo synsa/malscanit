@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::fmt::Write;
-use std::os::unix::ffi::OsStrExt;
 
 use chrono::{Local, TimeZone};
 use serde::Serialize;
@@ -73,7 +72,7 @@ pub fn render(result: &FileResult, options: &Options) -> String {
     let paint = |color: &str, s: &str| {
         if options.color && !custom { format!("\x1b[{color}m{s}\x1b[0m") } else { s.to_string() }
     };
-    let path = printable(result.path.as_os_str().as_bytes());
+    let path = printable(result.path.as_os_str().as_encoded_bytes());
     let (md5, changed, matches) = match &result.outcome {
         Outcome::NotScanned(why) => {
             let state = if options.color { format!("\x1b[{color}m# ER\x1b[0m") } else { "# ER".into() };
@@ -187,7 +186,7 @@ fn render_json(result: &FileResult) -> String {
             }
         }
     };
-    let file = JsonFile { path: String::from_utf8_lossy(result.path.as_os_str().as_bytes()), outcome };
+    let file = JsonFile { path: String::from_utf8_lossy(result.path.as_os_str().as_encoded_bytes()), outcome };
     serde_json::to_string(&file).expect("plain data always serializes") + "\n"
 }
 

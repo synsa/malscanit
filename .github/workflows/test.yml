@@ -1,0 +1,30 @@
+name: Test
+on:
+  push:
+    branches: [master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable
+      - run: make lint
+      - run: make test
+      - run: make install
+      - name: Scan with the installed program
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then bin="$LOCALAPPDATA/Programs/malscanit"; else bin="$HOME/.local/bin"; fi
+          mkdir site && echo '<?php system($_GET["c"]);' > site/a.php
+          status=0; "$bin/malscanit" -k -c site || status=$?
+          test "$status" = 1

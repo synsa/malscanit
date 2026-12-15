@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::io::{self, BufWriter, IsTerminal, Write};
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -10,7 +9,7 @@ use clap::{CommandFactory, Parser};
 use malscanit::report::{self, local_time, printable, render};
 use malscanit::scanner::{self, Scanner};
 use malscanit::whitelist::Whitelist;
-use malscanit::{Result, rules};
+use malscanit::{Result, platform, rules, site};
 
 const CLEAN: u8 = 0;
 const INFECTED: u8 = 1;
@@ -25,6 +24,13 @@ struct Args {
     /// Directory or file to scan (repeatable)
     #[arg(short, long, value_name = "PATH")]
     directory: Vec<OsString>,
+    /// Full check of a customer's website: the recommended settings in one option
+    ///
+    /// Scans every file type that can run or affect PHP, finds WordPress and
+    /// skips its unmodified files, uses the combined whitelist, and shows only
+    /// problems, with the reason and line. Carries on if a download fails.
+    #[arg(long)]
+    site: bool,
     /// Extension to scan (repeatable) [default: .php]
     #[arg(short, long, value_name = "EXT")]
     extension: Vec<String>,
@@ -91,7 +97,7 @@ struct Args {
     /// Show the matched rule
     #[arg(short, long, help_heading = "Output")]
     pattern: bool,
-    /// Show the inode change time
+    /// Show when the file last changed
     #[arg(short, long, help_heading = "Output")]
     time: bool,
     /// Show the matching line
@@ -144,7 +150,7 @@ fn expand(arg: &OsString) -> Result<Vec<PathBuf>> {
     if found.is_empty() {
         found.push(arg.into());
     }
-    found.iter().map(|p| p.canonicalize().map_err(|e| format!("{}: {e}", p.display()).into())).collect()
+    found.iter().map(|p| platform::full_path(p).map_err(|e| format!("{}: {e}", p.display()).into())).collect()
 }
 
 fn run(args: Args) -> Result<u8> {
@@ -161,19 +167,32 @@ fn run(args: Args) -> Result<u8> {
     }
     if let Some(version) = &args.wordpress_version {
         whitelist.add_wordpress(version)?;
+    } else if args.site {
+        for version in site::wordpress_versions(&roots) {
+            match whitelist.add_wordpress(&version) {
+                Ok(()) => eprintln!("WordPress {version} found: skipping its unmodified files"),
+                Err(e) => eprintln!("Warning: WordPress {version} found, but {e}. Expect more false alarms."),
+            }
+        }
     }
-    if args.combined_whitelist {
-        eprintln!("Combined whitelist: {} hashes added", whitelist.add_combined()?);
+    if args.combined_whitelist || args.site {
+        match whitelist.add_combined() {
+            Ok(added) => eprintln!("Combined whitelist: {added} hashes added"),
+            Err(e) if !args.combined_whitelist => eprintln!("Warning: {e}. Expect more false alarms."),
+            Err(e) => return Err(e),
+        }
     }
 
     let defaults = scanner::Options::default();
     let options = scanner::Options {
-        extensions: if args.extension.is_empty() {
+        extensions: if args.extension.is_empty() && args.site {
+            site::EXTENSIONS.map(String::from).to_vec()
+        } else if args.extension.is_empty() {
             defaults.extensions
         } else {
             args.extension.iter().map(|e| format!(".{}", e.trim_start_matches('.')).to_ascii_lowercase()).collect()
         },
-        ignore: args.ignore.into_iter().map(OsStringExt::into_vec).filter(|p| !p.is_empty()).collect(),
+        ignore: args.ignore.into_iter().map(OsString::into_encoded_bytes).filter(|p| !p.is_empty()).collect(),
         scan_everything: args.scan_everything,
         follow_symlinks: args.follow_symlink,
         no_stop: args.no_stop,
@@ -189,14 +208,14 @@ fn run(args: Args) -> Result<u8> {
     let terminal = io::stdout().is_terminal();
     let output = report::Options {
         checksum: args.checksum || args.all_output,
-        comment: args.comment || args.all_output,
+        comment: args.comment || args.all_output || args.site,
         pattern: args.pattern || args.all_output,
         time: args.time || args.all_output,
-        line_number: args.line_number,
-        hide_ok: args.hide_ok,
+        line_number: args.line_number || args.site,
+        hide_ok: args.hide_ok || args.site,
         hide_err: args.hide_err,
-        hide_whitelist: args.hide_whitelist,
-        color: terminal && !args.no_color && std::env::var_os("NO_COLOR").is_none(),
+        hide_whitelist: args.hide_whitelist || args.site,
+        color: terminal && !args.no_color && platform::has_color(),
         json: args.json,
         format: args.output_format,
     };

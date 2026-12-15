@@ -1,11 +1,9 @@
 //! Directory walk, worker threads and the checks run on each file.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
 use std::ops::ControlFlow;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +12,7 @@ use std::thread;
 
 use crate::matcher::{LiteralSet, RegexSet, find_high_entropy_string};
 use crate::php_structure::find_suspicious;
+use crate::platform;
 use crate::rules::{self, Rule};
 use crate::whitelist::{Md5, Whitelist, md5};
 use crate::Result;
@@ -70,7 +69,7 @@ pub struct Match {
 pub enum Outcome {
     Scanned {
         md5: Md5,
-        /// Inode change time, in seconds since the epoch.
+        /// See [`platform::changed`].
         changed: i64,
         whitelisted: bool,
         matches: Vec<Match>,
@@ -227,18 +226,11 @@ impl Scanner {
         Outcome::Scanned { md5: hash, changed, whitelisted: false, matches, incomplete_checks }
     }
 
-    fn open(&self, path: &Path) -> io::Result<File> {
-        // The site's owner may change files during the scan: do not hang if one
-        // becomes a FIFO, or follow it if it becomes a symlink.
-        let nofollow = if self.options.follow_symlinks { 0 } else { libc::O_NOFOLLOW };
-        OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | nofollow).open(path)
-    }
-
     pub fn scan_file(&self, path: &Path) -> Outcome {
         let read = || -> io::Result<(Vec<u8>, i64)> {
             let max = self.options.max_bytes;
             let too_big = || io::Error::other(format!("larger than --max-size ({} MB)", max >> 20));
-            let file = self.open(path)?;
+            let file = platform::open(path, self.options.follow_symlinks)?;
             let meta = file.metadata()?;
             if !meta.is_file() {
                 return Err(io::Error::other("not a regular file"));
@@ -251,7 +243,7 @@ impl Scanner {
             if content.len() as u64 > max {
                 return Err(too_big());
             }
-            Ok((content, meta.ctime()))
+            Ok((content, platform::changed(&meta)))
         };
         // A bug triggered by one hostile file must not end the whole scan.
         let scan = || read().map(|(content, changed)| self.scan_content(&content, changed));
@@ -260,6 +252,11 @@ impl Scanner {
             Ok(Err(e)) => Outcome::NotScanned(e.to_string()),
             Err(_) => Outcome::NotScanned("internal error while scanning".into()),
         }
+    }
+
+    fn is_ignored(&self, path: &Path) -> bool {
+        let path = platform::with_slashes(path.as_os_str().as_encoded_bytes());
+        self.options.ignore.iter().any(|p| path_matches(&path, &platform::with_slashes(p)))
     }
 
     fn is_wanted(&self, name: &[u8]) -> bool {
@@ -287,7 +284,7 @@ impl Scanner {
             }
             let mut stack = vec![root.clone()];
             while let Some(dir) = stack.pop() {
-                if follow && !fs::metadata(&dir).is_ok_and(|m| visited.insert((m.dev(), m.ino()))) {
+                if follow && !dir.canonicalize().is_ok_and(|real| visited.insert(real)) {
                     continue;
                 }
                 let entries = fs::read_dir(&dir).and_then(|d| d.collect::<io::Result<Vec<_>>>());
@@ -305,7 +302,7 @@ impl Scanner {
                 let mut subdirs = Vec::new();
                 for entry in entries {
                     let path = entry.path();
-                    if self.options.ignore.iter().any(|p| path_matches(path.as_os_str().as_bytes(), p)) {
+                    if self.is_ignored(&path) {
                         continue;
                     }
                     let kind = match entry.file_type() {
@@ -315,7 +312,7 @@ impl Scanner {
                     };
                     match kind {
                         Ok(t) if t.is_dir() => subdirs.push(path),
-                        Ok(t) if t.is_file() && self.is_wanted(entry.file_name().as_bytes()) => files.push(path),
+                        Ok(t) if t.is_file() && self.is_wanted(entry.file_name().as_encoded_bytes()) => files.push(path),
                         _ => {} // sockets, devices, dangling links, other extensions
                     }
                 }

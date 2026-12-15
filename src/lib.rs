@@ -2,9 +2,11 @@
 
 pub mod matcher;
 pub mod php_structure;
+pub mod platform;
 pub mod report;
 pub mod rules;
 pub mod scanner;
+pub mod site;
 pub mod whitelist;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

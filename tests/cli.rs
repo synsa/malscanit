@@ -1,7 +1,6 @@
 //! End-to-end checks of the built binary.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -19,7 +18,8 @@ fn site() -> tempfile::TempDir {
     fs::write(p.join("good/a.php"), "<?php echo 1;\n").unwrap();
     fs::write(p.join("good/b.txt"), SHELL).unwrap();
     fs::write(p.join("bad/cache/b.PHP"), SHELL).unwrap();
-    symlink("..", p.join("good/loop")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("..", p.join("good/loop")).unwrap();
     dir
 }
 
@@ -32,7 +32,6 @@ fn exit_status() {
         (&["-d", "bad", "-i", "/cache"], 0),
         (&["-d", "good", "-e", "txt"], 1),
         (&["-E", "good"], 1),
-        (&["-l", "good"], 1), // reaches bad/ through the link, and stops
         (&["good/b.txt"], 1),
         (&["-d", "{good,bad}"], 1),
         (&["-d", "{go*,nope}"], 0),
@@ -70,12 +69,23 @@ fn unscannable_files_make_the_scan_incomplete() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("big.php} (not scanned: larger than --max-size (1 MB))"));
     assert_eq!(malscanit(dir.path(), &["good"]).status.code(), Some(0));
 
-    let locked = dir.path().join("good/a.php");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&locked).is_err() {
-        // root can read it anyway
-        assert_eq!(malscanit(dir.path(), &["good"]).status.code(), Some(2));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("good/a.php");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&locked).is_err() {
+            // root can read it anyway
+            assert_eq!(malscanit(dir.path(), &["good"]).status.code(), Some(2));
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_loops_end() {
+    // good/loop leads back to the top, and so to bad/.
+    assert_eq!(malscanit(site().path(), &["-l", "good"]).status.code(), Some(1));
 }
 
 #[test]

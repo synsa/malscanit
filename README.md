@@ -7,17 +7,22 @@ Rust because it reads files that attackers may have written.
 ## Use
 
 ```bash
-malscanit -k -c -L /path/to/site             # only problems, with the reason and line
-malscanit -k -c -L -s --strict --entropy --ast <site>  # every check, every match; more false alarms
-malscanit -j 6.4.1 -k -w -c /path/to/blog    # skip unmodified WordPress core files
-malscanit --json -k <site>                   # one JSON object per file
+malscanit --site /path/to/site            # full check of a customer's website
+malscanit --site --strict /path/to/site   # when you already suspect it is infected
+malscanit --site --json /path/to/site     # the same, one JSON object per file
 ```
 
-Only `.php` files are scanned by default. Malware also hides in other files, so for a
-full check of a customer's site use:
+`--site` scans every file type that can run or affect PHP, skips unmodified files from
+any WordPress install it finds, uses the combined whitelist, and shows only problems, with the
+reason and line. It needs access to api.wordpress.org and scr34m.github.io. Without it,
+the scan still runs, with a warning and more false alarms.
+
+Without `--site`, only `.php` files are scanned and every file is listed, as in
+php-malware-scanner:
 
 ```bash
-malscanit -k -c -L -e php -e phtml -e php5 -e php7 -e phar -e inc -e ico -e htaccess -e ini /path/to/site
+malscanit -k -c -L /path/to/code                    # only problems, with the reason and line
+malscanit -k -c -s --strict --entropy --ast <path>  # every check, every match
 ```
 
 `malscanit --help` lists every option. It only reads the site and never changes it.
@@ -37,15 +42,48 @@ were not fully checked.
 Files over 64 MB are not scanned; raise the limit with `--max-size`. On a busy server,
 run it as `nice malscanit --jobs 2 ...`. Run it as a user with no more access than it needs.
 
-## Build
+## Build and install
 
-Needs Rust 1.88+ and a C compiler. PCRE2 is built in, so nothing else has to be
-installed here or on the server.
+`make help` lists every target.
+
+### On the computer that will run it
+
+Needs Rust 1.88+, a C compiler and make. It needs no container, and root only to install
+these packages. On AlmaLinux 8, 9 or 10:
 
 ```bash
-cargo build --release    # target/release/malscanit
-cargo test
+sudo dnf install gcc make cargo
+make install
 ```
+
+On other systems, get Rust from [rustup.rs](https://rustup.rs). On Windows, run make from
+Git Bash or MSYS2, or use `cargo install --path .` instead.
+
+`make install` puts the program in `~/.local/bin`, or in `%LOCALAPPDATA%\Programs\malscanit`
+on Windows. To choose another folder, such as one that every user has in their `PATH`:
+
+```bash
+make build
+sudo make install BINDIR=/usr/local/bin
+```
+
+### For other computers
+
+These need podman or docker, except `make macos`, which needs a Mac. Programs go in `dist/`.
+
+| Command | Result |
+| --- | --- |
+| `make linux` | Static programs for x86_64 and ARM. Copy one to any distribution and run it. |
+| `make windows` | Program for x86_64 Windows |
+| `make macos` | One program for Apple and Intel Macs |
+| `make dist` | All of these, with checksums |
+| `make image` | Container image |
+
+```bash
+podman run --rm -v /path/to/site:/site:ro malscanit --site /site
+```
+
+The program contains text from web shells, so antivirus software may flag it.
 
 ## Signatures
 
@@ -86,7 +124,7 @@ cookie, hiding errors with `ini_set`, and redirects based on the referrer.
 - Paths can be files, and `-d` is optional.
 - Symlink loops are detected when following links.
 - Control characters in file names are escaped in the output.
-- The combined whitelist is cached in `~/.cache/malscanit` (or `$XDG_CACHE_HOME`).
+- The combined whitelist is cached in `~/.cache/malscanit` (or `$XDG_CACHE_HOME`, or `%LOCALAPPDATA%` on Windows).
 
 ## Code
 
@@ -98,6 +136,8 @@ src/php_structure.rs   --ast checks
 src/rules.rs           signature files
 src/whitelist.rs       MD5 lists and downloads
 src/report.rs          text and JSON output
+src/platform.rs        differences between Unix and Windows
+src/site.rs            --site: file types and WordPress versions
 tests/cli.rs           end-to-end tests
 tests/signatures.rs    checks our own rules against samples
 tests/parity.sh        compares results with the PHP scanner
