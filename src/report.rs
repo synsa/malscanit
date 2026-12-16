@@ -105,6 +105,10 @@ pub fn render(result: &FileResult, options: &Options) -> String {
 
     let line = |m: Option<&Match>| {
         let mut out = String::new();
+        let format = match m {
+            Some(Match { line: 0, .. }) if !custom => format.strip_suffix(" # %L").unwrap_or(&format),
+            _ => &format,
+        };
         let mut chars = format.chars();
         while let Some(c) = chars.next() {
             if c != '%' {
@@ -144,7 +148,7 @@ fn render_json(result: &FileResult) -> String {
     struct JsonMatch<'a> {
         pattern: Cow<'a, str>,
         comment: Cow<'a, str>,
-        line: usize,
+        line: Option<usize>,
     }
     #[derive(Serialize)]
     #[serde(tag = "status", rename_all = "snake_case")]
@@ -179,7 +183,7 @@ fn render_json(result: &FileResult) -> String {
                     .map(|m| JsonMatch {
                         pattern: String::from_utf8_lossy(&m.pattern),
                         comment: String::from_utf8_lossy(&m.comment),
-                        line: m.line,
+                        line: (m.line > 0).then_some(m.line),
                     })
                     .collect();
                 JsonOutcome::Infected { md5, changed, matches, incomplete_checks }

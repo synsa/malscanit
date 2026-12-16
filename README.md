@@ -1,6 +1,7 @@
 # malscanit
 
-Scans websites for PHP malware and web shells. It uses the signatures and options of
+Scans websites for PHP malware and web shells. It works on any PHP site, whether custom
+code, a framework or a CMS. It uses the signatures and options of
 [php-malware-scanner](https://github.com/scr34m/php-malware-scanner), rewritten in
 Rust because it reads files that attackers may have written.
 
@@ -12,10 +13,15 @@ malscanit --site --strict /path/to/site   # when you already suspect it is infec
 malscanit --site --json /path/to/site     # the same, one JSON object per file
 ```
 
-`--site` scans every file type that can run or affect PHP, skips unmodified files from
-any WordPress install it finds, uses the combined whitelist, and shows only problems, with the
-reason and line. It needs access to api.wordpress.org and scr34m.github.io. Without it,
-the scan still runs, with a warning and more false alarms.
+`--site` scans every file type that can run or affect PHP, skips files known to be good
+from open-source projects, and shows only problems, with the reason and line. It downloads
+that list from scr34m.github.io. Without it, the scan still runs, with a warning and more
+false alarms.
+
+If the site contains WordPress, `--site` also compares it with the official files from
+api.wordpress.org. It reports core files that were changed, and code in `wp-admin` or
+`wp-includes` that is not part of WordPress. This can find malware that no signature
+knows, but can also report files left over from an old version. Other sites are unaffected.
 
 Without `--site`, only `.php` files are scanned and every file is listed, as in
 php-malware-scanner:
@@ -138,7 +144,8 @@ src/rules.rs           signature files
 src/whitelist.rs       MD5 lists and downloads
 src/report.rs          text and JSON output
 src/platform.rs        differences between Unix and Windows
-src/site.rs            --site: file types and WordPress versions
+src/official.rs        comparison with a release's official files
+src/site.rs            --site: file types, and finding WordPress
 tests/cli.rs           end-to-end tests
 tests/signatures.rs    checks our own rules against samples
 tests/parity.sh        compares results with the PHP scanner

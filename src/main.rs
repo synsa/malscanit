@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser};
 
 use malscanit::report::{self, local_time, printable, render};
 use malscanit::scanner::{self, Scanner};
-use malscanit::whitelist::Whitelist;
+use malscanit::whitelist::{self, Whitelist};
 use malscanit::{Result, platform, rules, site};
 
 const CLEAN: u8 = 0;
@@ -26,9 +26,10 @@ struct Args {
     directory: Vec<OsString>,
     /// Full check of a customer's website: the recommended settings in one option
     ///
-    /// Scans every file type that can run or affect PHP, finds WordPress and
-    /// skips its unmodified files, uses the combined whitelist, and shows only
-    /// problems, with the reason and line. Carries on if a download fails.
+    /// Works on any PHP site, including custom ones. Scans every file type that
+    /// can run or affect PHP, uses the combined whitelist, and shows only problems,
+    /// with the reason and line. If it finds WordPress, it also compares that with
+    /// the official files. Carries on if a download fails.
     #[arg(long)]
     site: bool,
     /// Extension to scan (repeatable) [default: .php]
@@ -166,15 +167,9 @@ fn run(args: Args) -> Result<u8> {
         whitelist.add_lines(&std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?);
     }
     if let Some(version) = &args.wordpress_version {
-        whitelist.add_wordpress(version)?;
-    } else if args.site {
-        for version in site::wordpress_versions(&roots) {
-            match whitelist.add_wordpress(&version) {
-                Ok(()) => eprintln!("WordPress {version} found: skipping its unmodified files"),
-                Err(e) => eprintln!("Warning: WordPress {version} found, but {e}. Expect more false alarms."),
-            }
-        }
+        whitelist.add_hashes(whitelist::wordpress_files(version, "en_US")?.into_values());
     }
+    let releases = if args.site { site::releases(&roots) } else { vec![] };
     if args.combined_whitelist || args.site {
         match whitelist.add_combined() {
             Ok(added) => eprintln!("Combined whitelist: {added} hashes added"),
@@ -220,7 +215,7 @@ fn run(args: Args) -> Result<u8> {
         format: args.output_format,
     };
 
-    let scanner = Scanner::new(options, whitelist)?;
+    let scanner = Scanner::new(options, whitelist)?.with_releases(releases);
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let (started, clock) = (now(), Instant::now());
     let mut out = BufWriter::new(io::stdout().lock());

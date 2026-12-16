@@ -1,5 +1,6 @@
 //! MD5 hashes of known-good files.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
@@ -36,6 +37,11 @@ pub fn is_wordpress_version(version: &str) -> bool {
     (2..=3).contains(&version.split('.').count()) && version.split('.').all(number)
 }
 
+/// True for a language code, such as fr_FR or de_DE_formal.
+pub fn is_locale(locale: &str) -> bool {
+    (2..=20).contains(&locale.len()) && locale.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 #[derive(Debug, Default)]
 pub struct Whitelist {
     hashes: Vec<Md5>, // sorted
@@ -60,32 +66,8 @@ impl Whitelist {
         self.extend(text.split(|&b| b == b'\n').filter_map(parse_md5))
     }
 
-    /// Adds the checksums of a WordPress release, from api.wordpress.org.
-    pub fn add_wordpress(&mut self, version: &str) -> Result<()> {
-        if !is_wordpress_version(version) {
-            return Err(format!("invalid WordPress version: {version}").into());
-        }
-        let url = format!("https://api.wordpress.org/core/checksums/1.0/?version={version}");
-        self.add_wordpress_json(&http_get(&url)?)
-    }
-
-    fn add_wordpress_json(&mut self, json: &[u8]) -> Result<()> {
-        // {"checksums": {file: md5}}, or the same nested under the version, or false.
-        fn collect(value: &Value, out: &mut Vec<Md5>) {
-            match value {
-                Value::Object(map) => map.values().for_each(|v| collect(v, out)),
-                Value::String(s) if s.len() == 32 => out.extend(parse_md5(s.as_bytes())),
-                _ => {}
-            }
-        }
-        let response: Value = serde_json::from_slice(json)?;
-        let mut hashes = Vec::new();
-        collect(&response["checksums"], &mut hashes);
-        if hashes.is_empty() {
-            return Err("no checksums returned for that WordPress version".into());
-        }
+    pub fn add_hashes(&mut self, hashes: impl IntoIterator<Item = Md5>) {
         self.extend(hashes);
-        Ok(())
     }
 
     /// Adds scr34m's database of open-source projects, downloading it only when
@@ -112,6 +94,31 @@ impl Whitelist {
         flate2::read::GzDecoder::new(&data[..]).take(1 << 30).read_to_end(&mut text)?;
         Ok(self.add_lines(&text))
     }
+}
+
+/// Downloads the files of a WordPress release and their checksums from
+/// api.wordpress.org. Translated packages have some different files.
+pub fn wordpress_files(version: &str, locale: &str) -> Result<HashMap<String, Md5>> {
+    if !is_wordpress_version(version) || !is_locale(locale) {
+        return Err(format!("invalid WordPress version or language: {version} {locale}").into());
+    }
+    let url = format!("https://api.wordpress.org/core/checksums/1.0/?version={version}&locale={locale}");
+    parse_wordpress_files(&http_get(&url)?)
+}
+
+/// Reads `{"checksums": {file: md5}}`. It is `false` for an unknown release.
+fn parse_wordpress_files(json: &[u8]) -> Result<HashMap<String, Md5>> {
+    let response: Value = serde_json::from_slice(json)?;
+    let files: HashMap<_, _> = response["checksums"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(file, hash)| Some((file.clone(), parse_md5(hash.as_str()?.as_bytes())?)))
+        .collect();
+    if files.is_empty() {
+        return Err("wordpress.org has no checksums for that version and language".into());
+    }
+    Ok(files)
 }
 
 fn http_get(url: &str) -> Result<Vec<u8>> {
@@ -150,18 +157,16 @@ mod tests {
 
     #[test]
     fn wordpress_responses() {
-        let hash = "900150983cd24fb0d6963f7d28e17f72";
-        for json in [
-            format!(r#"{{"checksums":{{"a.php":"{hash}"}}}}"#),
-            format!(r#"{{"checksums":{{"4.9":{{"a.php":"{hash}"}}}}}}"#),
-        ] {
-            let mut wl = Whitelist::default();
-            wl.add_wordpress_json(json.as_bytes()).unwrap();
-            assert!(wl.contains(&md5(b"abc")));
+        let json = br#"{"checksums":{"a.php":"900150983cd24fb0d6963f7d28e17f72"}}"#;
+        assert_eq!(parse_wordpress_files(json).unwrap()["a.php"], md5(b"abc"));
+        for bad in [r#"{"checksums":false}"#, "{}", "[]", "x"] {
+            assert!(parse_wordpress_files(bad.as_bytes()).is_err(), "{bad}");
         }
-        assert!(Whitelist::default().add_wordpress_json(br#"{"checksums":false}"#).is_err());
         for bad in ["", "6", "6.", "6.4.1.2", "6.4&x=1", "a.b"] {
-            assert!(Whitelist::default().add_wordpress(bad).is_err(), "{bad}");
+            assert!(wordpress_files(bad, "en_US").is_err(), "{bad}");
+        }
+        for bad in ["", "x", "en_US&x=1", "../.."] {
+            assert!(wordpress_files("6.4", bad).is_err(), "{bad}");
         }
     }
 }

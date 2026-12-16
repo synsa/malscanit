@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use crate::matcher::{LiteralSet, RegexSet, find_high_entropy_string};
+use crate::official::Release;
 use crate::php_structure::find_suspicious;
 use crate::platform;
 use crate::rules::{self, Rule};
@@ -62,6 +63,7 @@ impl Default for Options {
 pub struct Match {
     pub pattern: Vec<u8>,
     pub comment: Vec<u8>,
+    /// 0 if the match is about the whole file.
     pub line: usize,
 }
 
@@ -125,6 +127,7 @@ pub fn path_matches(path: &[u8], pattern: &[u8]) -> bool {
 pub struct Scanner {
     options: Options,
     whitelist: Whitelist,
+    releases: Vec<Release>,
     literals: Vec<LiteralSet>,
     /// Our own rules; checked first because their comments say what was found.
     extra: Option<RegexSet>,
@@ -166,7 +169,14 @@ impl Scanner {
             };
             (sets, extra, Some(RegexSet::new(load(rules::REGEX)?)?))
         };
-        Ok(Self { options, whitelist, literals, extra, regexes })
+        Ok(Self { options, whitelist, releases: vec![], literals, extra, regexes })
+    }
+
+    /// Also compares files with the official ones, and skips those that are unmodified.
+    pub fn with_releases(mut self, releases: Vec<Release>) -> Self {
+        self.whitelist.add_hashes(releases.iter().flat_map(|r| r.files.values().copied()));
+        self.releases = releases;
+        self
     }
 
     /// Runs every enabled check on `content`.
@@ -252,7 +262,17 @@ impl Scanner {
             Ok((content, platform::changed(&meta)))
         };
         // A bug triggered by one hostile file must not end the whole scan.
-        let scan = || read().map(|(content, changed)| self.scan_content(&content, changed));
+        let scan = || {
+            read().map(|(content, changed)| {
+                let mut outcome = self.scan_content(&content, changed);
+                // Shown even with a signature match: the two together are close to proof.
+                // Every release is asked, so a fake install inside a real one hides nothing.
+                if let Outcome::Scanned { whitelisted: false, matches, .. } = &mut outcome {
+                    matches.extend(self.releases.iter().find_map(|r| r.check(path, &content)));
+                }
+                outcome
+            })
+        };
         match catch_unwind(AssertUnwindSafe(scan)) {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(e)) => Outcome::NotScanned(e.to_string()),
