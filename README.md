@@ -145,6 +145,8 @@ cookie, hiding errors with `ini_set`, and redirects based on the referrer.
 - Malware that does not wait for a visitor, such as code that only fetches a remote file.
 - Input after a fixed start, such as `include "pages/$page"` or `` `host $ip` ``, because
   ordinary code does that too. `--strict` reports such commands, but not such includes.
+- Input that chooses a method of one fixed object, unless you pass `--strict`.
+- Input that reaches a function only through a list of functions, as in middleware.
 - Uploads saved under the visitor's file name.
 - Function names built in ways that need the code to run.
 

@@ -6,7 +6,7 @@
 //! malware, not bugs: input that only fills in part of an include path, or that is
 //! checked against a list first, is ordinary (if sometimes careless) code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{BitOr, BitOrAssign};
 
 use crate::php_structure::{Hit, Kind, Lexer, MAX_HITS, MAX_TOKENS, Token, has_e_modifier, name_char, name_start};
@@ -90,6 +90,7 @@ impl BitOrAssign for Taint {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Function {
     returns: Taint,
+    returns_php_file: bool,
     /// Parameters that reach something dangerous, by how much control it takes.
     any: u32,
     whole: u32,
@@ -108,6 +109,8 @@ struct Scope {
     variables: HashMap<Vec<u8>, Taint>,
     /// Variables whose text is known, so that `$f = 'sys' . 'tem'` hides nothing.
     texts: HashMap<Vec<u8>, Vec<u8>>,
+    /// Variables that hold the name of a PHP file.
+    php_files: HashSet<Vec<u8>>,
     /// After `extract($_REQUEST)`, the visitor sets every variable not set here.
     visitor_sets_the_rest: bool,
     function: Option<Vec<u8>>,
@@ -219,32 +222,13 @@ const NOT_THE_VALUE: &[&str] = &[
 
 /// Functions that test a value. Afterwards, treat the value as checked.
 const CHECKS: &[&str] = &[
-    "in_array",
-    "array_key_exists",
-    "key_exists",
-    "array_search",
-    "preg_match",
-    "ctype_alnum",
-    "ctype_alpha",
-    "ctype_digit",
-    "ctype_xdigit",
-    "method_exists",
-    "function_exists",
-    "class_exists",
-    "is_callable",
-    "is_numeric",
-    "file_exists",
-    "is_file",
-    "is_readable",
-    "hash_equals",
-    "wp_verify_nonce",
-    "isset",
-    "strpos",
-    "realpath",
-    "str_starts_with",
-    "is_dir",
-    "validate_file",
+    "in_array", "array_key_exists", "key_exists", "array_search", "preg_match", "ctype_alnum", "ctype_alpha",
+    "ctype_digit", "ctype_xdigit", "is_numeric", "file_exists", "is_file", "is_readable", "hash_equals",
+    "wp_verify_nonce", "realpath", "str_starts_with", "is_dir", "validate_file",
 ];
+
+/// Functions that test only that something can be called, which a backdoor does too.
+const EXISTS: &[&str] = &["method_exists", "function_exists", "class_exists", "is_callable"];
 
 const SHELL: &[&str] = &["system", "exec", "passthru", "shell_exec", "popen", "proc_open", "pcntl_exec"];
 
@@ -273,6 +257,11 @@ const CALLBACKS: &[(&str, usize)] = &[
     ("preg_replace_callback", 1),
 ];
 
+/// Endings of files that a web server does not run.
+const DATA_FILES: &[&str] = &[
+    ".txt", ".log", ".csv", ".json", ".xml", ".sql", ".css", ".js", ".jpg", ".jpeg", ".png", ".gif", ".pdf", ".zip", ".gz",
+];
+
 /// Text without which a file cannot hold a source known to this module.
 const SOURCES: &[&str] = &[
     "_GET",
@@ -285,6 +274,8 @@ const SOURCES: &[&str] = &[
     "getallheaders",
     "apache_request_headers",
     "filter_input",
+    // The name of a source may be put together, as in `${'_G' . 'ET'}`.
+    "${",
 ];
 
 fn lower(name: &[u8]) -> Vec<u8> {
@@ -316,6 +307,8 @@ fn server_value(key: &[u8]) -> Taint {
 /// Longest text worked out from code, and how deep to look for it.
 const MAX_TEXT: usize = 4096;
 const MAX_DEPTH: usize = 12;
+/// Lists inside lists that are told apart.
+const MAX_LEVELS: usize = 4;
 /// Closures inside closures that are still given the variables around them.
 const MAX_NESTED: usize = 32;
 
@@ -444,6 +437,11 @@ fn number_with_sign(text: &[u8]) -> Option<i64> {
 fn keeps_only_some_characters(pattern: &[u8]) -> bool {
     let body = pattern.trim_ascii_start().get(1..).unwrap_or(&[]);
     body.starts_with(b"[^") || body.starts_with(b"([^") || body.starts_with(b"\\W") || body.starts_with(b"\\D")
+}
+
+/// The name under which everything put into a list is remembered.
+fn any_entry(list: &[u8]) -> Vec<u8> {
+    [list, b"[*"].concat()
 }
 
 /// The name of a closure written at token `at`. Not a name that PHP allows.
@@ -598,30 +596,40 @@ impl<'a> Flow<'a> {
     }
 
     /// The name under which a variable at `i` is remembered, and the index after it.
-    /// `$_GET['p']` gets its own name, so that it can be marked as checked.
+    /// `$_GET['p']` gets its own name, so that it can be marked as checked, and so
+    /// that one entry of a list says nothing about the others.
     fn variable_key(&self, i: usize) -> (Vec<u8>, usize) {
         let mut key = self.tokens[i].text.to_vec();
-        if (key.starts_with(b"$_") || key == b"$GLOBALS")
-            && self.symbol(i + 1, "[")
-            && self.kind(i + 2) == Some(Kind::Str)
-            && self.symbol(i + 3, "]")
+        let mut end = i + 1;
+        while self.symbol(end, "[")
+            && matches!(self.kind(end + 1), Some(Kind::Str | Kind::Number))
+            && self.symbol(end + 2, "]")
+            && end < i + 3 * MAX_LEVELS
         {
             key.push(b'[');
-            key.extend_from_slice(self.tokens[i + 2].text);
-            return (key, i + 4);
+            key.extend_from_slice(self.tokens[end + 1].text);
+            end += 3;
         }
-        (key, i + 1)
+        (key, end)
     }
 
     fn lookup(&self, key: &[u8]) -> Taint {
         let scope = self.scopes.last().expect("the file's own scope is never removed");
-        if let Some(&taint) = scope.variables.get(key) {
+        let entries = scope.variables.get(&any_entry(key)).copied();
+        // What is known of the entry, or else of the list that holds it.
+        let mut known = key;
+        loop {
+            if let Some(&taint) = scope.variables.get(known) {
+                return taint | entries.unwrap_or_default();
+            }
+            let Some(list) = known.iter().rposition(|&b| b == b'[') else { break };
+            known = &known[..list];
+        }
+        let mut parts = key.split(|&b| b == b'[');
+        let (name, index) = (parts.next().unwrap_or(key), parts.next());
+        if let Some(taint) = entries.filter(|_| !is_request_variable(name)) {
             return taint;
         }
-        let (name, index) = match key.iter().position(|&b| b == b'[') {
-            Some(at) => (&key[..at], Some(&key[at + 1..])),
-            None => (key, None),
-        };
         if is_request_variable(name) {
             return INPUT;
         }
@@ -629,7 +637,7 @@ impl<'a> Flow<'a> {
             (b"$_SERVER", Some(index)) => return server_value(index),
             (b"$GLOBALS", Some(index)) => {
                 let global = [b"$", index].concat();
-                return match self.globals.get(&global) {
+                return match self.globals.get(&global).or_else(|| self.globals.get(&any_entry(&global))) {
                     Some(&taint) => taint,
                     None if is_request_variable(&global) => INPUT,
                     None => CLEAN,
@@ -818,6 +826,12 @@ impl<'a> Flow<'a> {
                 Kind::Variable => {
                     // In `$a = $b`, the value is that of `$b`.
                     (found, i) = self.variable(start);
+                    if start > 0 && self.word(start - 1, "new") {
+                        found = found.after_filter(); // an object of the visitor's class
+                    }
+                    if self.is_variable_variable(start) {
+                        found = self.variable_variable(start).map_or(CLEAN, |key| self.lookup(&key));
+                    }
                     if self.symbol(i, "=")
                         && !(self.touching(i) && (self.symbol(i + 1, "=") || self.symbol(i + 1, ">")))
                     {
@@ -918,6 +932,7 @@ impl<'a> Flow<'a> {
                             i = self.after_comparison(i, to);
                             (total, fixed_start) = (CLEAN, outside.last().copied().unwrap_or(false));
                         }
+                        b">" => fixed_start = outside.last().copied().unwrap_or(false), // `'key' => value`
                         // `a ? b : c` is b or c; but `a ?: c` and `a ?? c` can be a.
                         b"?" if !self.symbol(i, "?") && !self.symbol(i, ":") => {
                             (total, fixed_start) = (CLEAN, outside.last().copied().unwrap_or(false))
@@ -939,6 +954,14 @@ impl<'a> Flow<'a> {
                             } else {
                                 i = self.after_group(i, "(").max(i);
                             }
+                        }
+                        b"$" if self.symbol(i, "{") => {
+                            let close = self.after_group(i, "{");
+                            if let Some(text) = self.text(i + 1, close.saturating_sub(1)) {
+                                found = self.lookup(&[b"$", &text[..]].concat());
+                                operand = true;
+                            }
+                            i = close;
                         }
                         b"(" | b"[" | b"{" => outside.push(fixed_start),
                         b")" | b"]" | b"}" => {
@@ -1127,6 +1150,9 @@ impl<'a> Flow<'a> {
                     let taint = self.template(token);
                     self.shell(i, taint);
                 }
+                Kind::Symbol if token.text == b"(" && self.starts_expression(i) => self.read_called_group(i, i),
+                Kind::Symbol if token.text == b"$" && self.symbol(i + 1, "{") => self.read_called_group(i, i + 1),
+                Kind::Symbol if token.text == b"[" && self.starts_expression(i) => self.read_list(i),
                 _ => {}
             }
             i += 1;
@@ -1194,6 +1220,7 @@ impl<'a> Flow<'a> {
                 texts,
                 visitor_sets_the_rest: inherits,
                 function: Some(name.clone()),
+                php_files: HashSet::new(),
                 end,
             });
             let value = self.expression(i + 2, end);
@@ -1205,15 +1232,52 @@ impl<'a> Flow<'a> {
             visitor_sets_the_rest: inherits,
             function: Some(name),
             texts,
+            php_files: HashSet::new(),
             end: self.partner[i],
         });
         i + 1
     }
 
+    /// The value of the expression in `from..to`, when it may be a file name. If it
+    /// starts and ends with something fixed, such as `'logs/' . $x . '.txt'`, then the
+    /// visitor cannot name a PHP file with it.
+    fn value(&mut self, from: usize, to: usize) -> Taint {
+        let mut value = self.expression(from, to);
+        let last = to.checked_sub(1).filter(|&i| i > from).and_then(|i| self.tokens.get(i));
+        if last.is_some_and(|t| {
+            let text = t.text.to_ascii_lowercase();
+            matches!(t.kind, Kind::Str | Kind::Template) && DATA_FILES.iter().any(|e| text.ends_with(e.as_bytes()))
+        }) {
+            value.checked |= std::mem::take(&mut value.part);
+        }
+        value
+    }
+
+    fn assign(&mut self, name: Vec<u8>, taint: Taint) {
+        let entry = [&name[..], b"["].concat();
+        let scope = self.scopes.last_mut().expect("the file's own scope is never removed");
+        if scope.variables.contains_key(&any_entry(&name)) {
+            self.steps += scope.variables.len();
+            scope.variables.retain(|key, _| !key.starts_with(&entry));
+        }
+        scope.variables.insert(name, taint);
+    }
+
     /// Handles assignments to, and calls through, the variable at `i`.
     fn read_variable(&mut self, i: usize) {
-        let (key, _) = self.variable_key(i);
-        let name = self.tokens[i].text;
+        let (mut key, after) = self.variable_key(i);
+        let mut name = self.tokens[i].text.to_vec();
+        if self.is_variable_variable(i) {
+            let Some(known) = self.variable_variable(i) else {
+                // `foreach ($_GET as $name => $value) $$name = $value;`
+                let from_visitor = self.lookup(&key).whole & REQUEST != 0;
+                if from_visitor && self.symbol(i + 1, "=") && !self.symbol(i + 2, "=") {
+                    self.scope().visitor_sets_the_rest = true;
+                }
+                return;
+            };
+            (key, name) = (known.clone(), known);
+        }
         let mut end = i + 1;
         let mut property = self.is_static(i).then(|| name[1..].to_vec());
         let mut indexed = false;
@@ -1228,6 +1292,12 @@ impl<'a> Flow<'a> {
                 if self.symbol(end + 2, "(") {
                     // `$object->$method(...)`
                     if self.kind(end + 1) == Some(Kind::Variable) {
+                        let class = self.lookup(&key).chosen();
+                        let method = self.lookup(self.tokens[end + 1].text).chosen();
+                        if property.is_none() {
+                            let detail = "Visitor input chooses the class and which of its functions runs";
+                            self.sink(i, class & method, true, "call", detail);
+                        }
                         self.called_by_variable(i, end + 1, end + 2, true);
                     }
                     return;
@@ -1265,30 +1335,105 @@ impl<'a> Flow<'a> {
             return;
         }
         let to = self.end_of_expression(at + 1);
-        let mut value = self.expression(at + 1, to);
+        let mut value = self.value(at + 1, to);
         if let Some(property) = property {
             return self.store(property, value);
         }
+        let php = self.names_php_file(at + 1, to);
+        if php && !indexed { self.scope().php_files.insert(name.clone()) } else { self.scope().php_files.remove(&name) };
         let mut text = self.text(at + 1, to).filter(|_| !indexed);
         self.steps += text.as_ref().map_or(0, Vec::len);
         if appends {
             value = value.after_fixed_start();
             text = text
-                .and_then(|t| Some([&self.scope().texts.get(name)?[..], &t].concat()))
+                .and_then(|t| Some([&self.scope().texts.get(&name)?[..], &t].concat()))
                 .filter(|t| t.len() <= MAX_TEXT);
         }
         match text {
-            Some(text) => self.scope().texts.insert(name.to_vec(), text),
-            None => self.scope().texts.remove(name),
+            Some(text) => self.scope().texts.insert(name.clone(), text),
+            None => self.scope().texts.remove(&name),
         };
-        let old = self.lookup(name);
-        let key = if indexed { name.to_vec() } else { key };
-        let value = if appends || indexed { old | value } else { value };
-        self.scope().variables.insert(key, value);
+        if !indexed {
+            let value = if appends { self.lookup(&name) | value } else { value };
+            return self.assign(name, value);
+        }
+        // `$list['a'] = ` replaces an entry; `$list['a'][] = ` and `$list[$i] = ` add.
+        for (at, _) in key.iter().enumerate().filter(|&(_, &b)| b == b'[') {
+            *self.scope().variables.entry(any_entry(&key[..at])).or_default() |= value;
+        }
+        if after == end && !appends {
+            self.assign(key, value);
+        } else {
+            let value = self.lookup(&key) | value;
+            self.scope().variables.insert(key, value);
+        }
     }
 
     fn argument_taints(&mut self, open: usize) -> Vec<Taint> {
         self.arguments(open).into_iter().map(|(from, to)| self.expression(from, to)).collect()
+    }
+
+    /// `name` says who chooses the function that is called with `args`. Old code
+    /// often runs the function named in the address if it exists. A backdoor also
+    /// gives it input.
+    fn called(&mut self, at: usize, name: Taint, args: &[Taint]) {
+        let weak = if args.iter().any(|a| a.any() != 0) { name.weak } else { 0 };
+        self.sink(at, name.whole | weak, true, "call", "Visitor input chooses which function runs");
+    }
+
+    /// `(...)(...)` or `${...}(...)`: what is called is in the brackets at `open`.
+    fn read_called_group(&mut self, at: usize, open: usize) {
+        let close = self.partner[open];
+        if !self.symbol(close.saturating_add(1), "(") {
+            return;
+        }
+        let args = self.argument_taints(close + 1);
+        if at != open {
+            // Nobody writes this, except to hide the name.
+            let bits = args.iter().fold(0, |bits, a| bits | a.any());
+            return self.sink(at, bits, false, "call", "Visitor input is passed to a function whose name is hidden");
+        }
+        let name = self.expression(open + 1, close);
+        self.called(at, name, &args);
+        if let Some(function) = self.function_given(open + 1, close) {
+            self.run(at, &function, &args);
+        }
+    }
+
+    /// `list($a, $b) = ...` or `[$a, $b] = ...`, with the list in the brackets at `open`.
+    fn read_list(&mut self, open: usize) {
+        let at = self.partner[open].saturating_add(1);
+        if !self.symbol(at, "=") || (self.touching(at) && (self.symbol(at + 1, "=") || self.symbol(at + 1, ">"))) {
+            return;
+        }
+        let to = self.end_of_expression(at + 1);
+        let value = self.expression(at + 1, to);
+        for i in open..at {
+            self.steps += 1;
+            if self.kind(i) == Some(Kind::Variable) {
+                self.set(Some(&(i, i + 1)), value);
+            }
+        }
+    }
+
+    /// True if a new expression can start after token `i - 1`.
+    fn starts_expression(&self, i: usize) -> bool {
+        let Some(prev) = i.checked_sub(1).and_then(|k| self.tokens.get(k)) else { return true };
+        match prev.kind {
+            Kind::Symbol => !matches!(prev.text, b")" | b"]" | b"$"),
+            Kind::Name => ["echo", "return", "print", "php"].iter().any(|w| self.word(i - 1, w)),
+            _ => false,
+        }
+    }
+
+    /// The variable that `$$name` at `i` stands for, if the text of `$name` is known.
+    fn variable_variable(&self, i: usize) -> Option<Vec<u8>> {
+        let text = self.scopes.last()?.texts.get(self.tokens[i].text)?;
+        Some([b"$", &text[..]].concat())
+    }
+
+    fn is_variable_variable(&self, i: usize) -> bool {
+        i > 0 && self.symbol(i - 1, "$") && self.touching(i - 1)
     }
 
     /// `$name(...)`, where the arguments open at `open`.
@@ -1296,24 +1441,26 @@ impl<'a> Flow<'a> {
         let (mut key, after) = self.variable_key(name);
         // `Name::$method()` uses a variable, not a static property.
         let taint = if method { self.lookup(&key) } else { self.variable(name).0 };
-        let detail = "Visitor input chooses which function runs";
-        self.sink(at, if method { taint.whole } else { taint.chosen() }, true, "call", detail);
+        let args = self.argument_taints(open);
+        // Choosing one of an object's methods is common, and far less than any function.
+        if !method || self.strict {
+            self.called(at, taint, &args);
+        }
         if after != open {
             return; // one of a list
         }
         if let Some(text) = self.scope().texts.get(&key) {
             key = lower(text);
         }
-        let args = self.argument_taints(open);
         if method { self.call(at, &key, &args) } else { self.run(at, &key, &args) }
     }
 
-    fn mark_checked(&mut self, from: usize, to: usize) {
+    fn mark_checked(&mut self, from: usize, to: usize, after: fn(Taint) -> Taint) {
         for i in from..to.min(self.tokens.len()) {
             self.steps += 1;
             if self.kind(i) == Some(Kind::Variable) {
                 let (key, _) = self.variable_key(i);
-                let taint = self.lookup(&key).after_check();
+                let taint = after(self.lookup(&key));
                 if taint.any() != 0 {
                     self.scope().variables.insert(key, taint);
                 }
@@ -1327,7 +1474,7 @@ impl<'a> Flow<'a> {
         {
             let name = self.tokens[from].text.to_vec();
             self.scope().texts.remove(&name);
-            self.scope().variables.insert(name, taint);
+            self.assign(name, taint);
         }
     }
 
@@ -1345,11 +1492,15 @@ impl<'a> Flow<'a> {
                 b"return" => {
                     let to = self.end_of_expression(i + 1);
                     let value = self.expression(i + 1, to);
+                    let php = self.names_php_file(i + 1, to);
                     if let Some(f) = self.scope().function.clone() {
-                        self.functions.entry(f).or_default().returns |= value;
+                        let f = self.functions.entry(f).or_default();
+                        f.returns |= value;
+                        f.returns_php_file |= php;
                     }
                     return;
                 }
+                b"list" if call => return self.read_list(i + 1),
                 b"foreach" if call => return self.read_foreach(i + 1),
                 _ => {}
             }
@@ -1360,8 +1511,9 @@ impl<'a> Flow<'a> {
                 for k in i..end {
                     if self.kind(k) == Some(Kind::Variable) {
                         let name = self.tokens[k].text;
-                        let taint = self.globals.get(name).copied().unwrap_or_default();
-                        self.scope().variables.insert(name.to_vec(), taint);
+                        let taint = self.globals.get(name).or_else(|| self.globals.get(&any_entry(name)));
+                        let taint = taint.copied().unwrap_or_default();
+                        self.assign(name.to_vec(), taint);
                     }
                 }
             }
@@ -1372,6 +1524,9 @@ impl<'a> Flow<'a> {
             if is_one_of(&name, &["reflectionfunction", "reflectionmethod"]) {
                 let bits = args.iter().fold(0, |bits, a| bits | a.chosen());
                 self.sink(i, bits, true, "call", "Visitor input chooses which function runs");
+            } else if name == b"reflectionclass" {
+                let bits = args.first().map_or(0, |a| a.whole);
+                self.sink(i, bits, true, "class", "Visitor input chooses which class is used");
             }
             return self.call(i, b"__construct", &args);
         }
@@ -1390,11 +1545,14 @@ impl<'a> Flow<'a> {
             return self.run(i, &name, &taints);
         }
         if let Some(&(_, n)) = CALLBACKS.iter().find(|(f, _)| f.as_bytes() == name) {
-            let bits = taint(self, n).chosen();
-            self.sink(i, bits, true, "call", "Visitor input chooses which function runs");
+            // Which argument goes where depends on the function, so any may.
+            let others = (0..args.len()).filter(|&k| k != n).fold(CLEAN, |all, k| all | taint(self, k));
+            let method = args.get(n).is_some_and(|&(from, _)| self.symbol(from, "[") || self.word(from, "array"));
+            if !method || self.strict {
+                let callback = taint(self, n);
+                self.called(i, callback, &[others]);
+            }
             if let Some(function) = args.get(n).and_then(|&(from, to)| self.function_given(from, to)) {
-                // Which argument goes where depends on the function, so any may.
-                let others = (0..args.len()).filter(|&k| k != n).fold(CLEAN, |all, k| all | taint(self, k));
                 self.run(i, &function, &[others; 4]);
             }
             return;
@@ -1418,10 +1576,32 @@ impl<'a> Flow<'a> {
                 // The visitor chooses both the file and what is in it. For fwrite,
                 // a file opened under a visitor's name makes the handle tainted.
                 let (file, data) = if name == b"copy" { (1, 0) } else { (0, 1) };
-                let place = taint(self, file).unchecked();
-                let code = args.get(file).is_some_and(|&(from, to)| self.names_php_file(from, to));
-                let content = taint(self, data).any();
-                self.write(i, if code { place | REQUEST } else { place }, content);
+                let (from, to) = args.get(file).copied().unwrap_or_default();
+                let place = self.value(from, to).unchecked();
+                let content = taint(self, data);
+                if self.ends_in_php(from, to) {
+                    self.write(i, REQUEST, content.any());
+                } else {
+                    self.write(i, place, content.any());
+                    if self.names_php_file(from, to) {
+                        // Installers do this too, but add the input to a text of their own.
+                        self.write(i, REQUEST, content.chosen());
+                    }
+                }
+            }
+            b"filter_var" | b"filter_input" if (i..self.partner[i + 1].min(self.tokens.len())).any(|k| self.word(k, "FILTER_CALLBACK")) => {
+                let (from, to) = args.last().copied().unwrap_or_default();
+                let value = if name == b"filter_var" { taint(self, 0) } else { INPUT };
+                let callback = self.expression(from, to);
+                self.called(i, callback, &[value]);
+                // ['options' => function]
+                let arrow = (from..to).rev().find(|&k| self.symbol(k, "=") && self.symbol(k + 1, ">"));
+                if let Some(at) = arrow {
+                    let end = self.end_of_expression(at + 2);
+                    if let Some(function) = self.function_given(at + 2, end) {
+                        self.run(i, &function, &[value]);
+                    }
+                }
             }
             b"preg_match" | b"preg_match_all" => {
                 let found = taint(self, 1);
@@ -1442,13 +1622,40 @@ impl<'a> Flow<'a> {
         }
         if is_one_of(&name, CHECKS) {
             for &(from, to) in &args {
-                self.mark_checked(from, to);
+                self.mark_checked(from, to, Taint::after_check);
+            }
+        } else if is_one_of(&name, EXISTS) {
+            for &(from, to) in &args {
+                self.mark_checked(from, to, Taint::after_filter);
+            }
+        } else if name == b"isset" {
+            // `isset($pages[$p])` checks `$p`, but `isset($p)` does not.
+            for &(from, to) in &args {
+                if let Some(index) = (from..to).find(|&k| self.symbol(k, "[")) {
+                    self.mark_checked(index, to, Taint::after_check);
+                }
             }
         }
     }
 
-    /// True if the file name in `from..to` ends in a PHP extension.
+    /// The same as `ends_in_php`, also through a variable or a function.
     fn names_php_file(&self, from: usize, to: usize) -> bool {
+        let Some(last) = to.checked_sub(1).filter(|&i| i >= from && i < self.tokens.len()) else { return false };
+        match self.kind(last) {
+            Some(Kind::Variable) => self.scopes.last().is_some_and(|s| s.php_files.contains(self.tokens[last].text)),
+            // `$this->path($key)`
+            Some(Kind::Symbol) if self.symbol(last, ")") => {
+                let open = (from..last).find(|&k| self.symbol(k, "(") && self.partner[k] == last);
+                let name = open.and_then(|k| k.checked_sub(1)).filter(|&k| self.kind(k) == Some(Kind::Name));
+                let function = name.and_then(|k| self.functions.get(&lower(self.tokens[k].text)));
+                function.is_some_and(|f| f.returns_php_file)
+            }
+            _ => self.ends_in_php(from, to),
+        }
+    }
+
+    /// True if the file name in `from..to` ends in a PHP extension.
+    fn ends_in_php(&self, from: usize, to: usize) -> bool {
         let last = to.checked_sub(1).filter(|&i| i >= from).and_then(|i| self.tokens.get(i));
         last.is_some_and(|t| {
             let text = t.text.to_ascii_lowercase();
@@ -1469,7 +1676,7 @@ impl<'a> Flow<'a> {
             if self.kind(i) == Some(Kind::Variable) {
                 let name = self.tokens[i].text.to_vec();
                 self.scope().texts.remove(&name);
-                self.scope().variables.insert(name, taint);
+                self.assign(name, taint);
             }
         }
     }
@@ -1529,6 +1736,35 @@ mod tests {
             ("foreach (explode(',', $_GET['p']) as $p) { $s .= chr((int) $p); } eval($s);", "eval"),
             ("$f = preg_replace('/[^a-z_]/', '', $_GET['f']); $f($_GET['a']);", "call"),
             ("function save($f, $d) { file_put_contents($f, $d); } save($_GET['f'], $_POST['d']);", "write"),
+            ("if (isset($_COOKIE['a'])) { $f = $_COOKIE['a']; $f($_COOKIE['b']); }", "call"),
+            ("$f = $_GET['f']; if (is_callable($f)) { $f($_GET['a']); }", "call"),
+            ("extract($_REQUEST); if (isset($tpl)) { include $tpl; }", "include"),
+            ("$n = 'system'; ${!${''}=$n}($_GET['c']);", "call"),
+            ("('sys'.'tem')($_GET['c']);", "shell"),
+            ("($_GET['f'])($_GET['a']);", "call"),
+            ("(function ($c) { system($c); })($_GET['c']);", "function"),
+            ("$v = ${'_GE'.'T'}['c']; system($v);", "shell"),
+            ("$k = 'z'; $$k = $_GET['z']; $z($_GET['y']);", "call"),
+            ("foreach ($_GET as $k => $v) { $$k = $v; } $a($b);", "call"),
+            ("list($a, $b) = explode('|', $_POST['x']); $a($b);", "call"),
+            ("[$a, $b] = $_POST['x']; $a($b);", "call"),
+            ("filter_var($_GET['v'], FILTER_CALLBACK, array('options' => $_GET['f']));", "call"),
+            ("filter_var($_GET['v'], FILTER_CALLBACK, ['options' => 'system']);", "shell"),
+            ("$c = new ReflectionClass($_POST['c']); $c->newInstanceArgs($_POST['a']);", "class"),
+            ("$f = 'c/x.php'; file_put_contents($f, $_POST['d']);", "write"),
+            ("function p($k) { return 'c/' . $k . '.php'; } file_put_contents(p('a'), $_POST['d']);", "write"),
+            (
+                "class R { function map($p, $h) { $this->r[] = array($p, $h); } function go() { foreach ($this->r as $r) { list($p, $h) = $r; $this->call($h); } } function call($h) { if (strpos($h, '@')) { return; } $h(); } } $r->map('a', $_GET['h']);",
+                "function",
+            ),
+            ("$a['x'] = $_POST['x']; $a['y'] = 1; eval($a['x']);", "eval"),
+            ("$a['x'] = $_POST['x']; foreach ($a as $v) { eval($v); }", "eval"),
+            ("$a = array('x' => $_POST['x']); $f = $a['x']; $f(1);", "call"),
+            ("$a['x'] = $_GET['x']; function f() { global $a; system($a['x']); }", "shell"),
+            ("$c = $_GET['c']; $m = $_GET['m']; $c::$m($_GET['a']);", "call"),
+            ("$c = $_GET['c']; $m = $_GET['m']; $o = new $c; $o->$m($_GET['a']);", "call"),
+            ("$a['x']['y'] = $_POST['x']; eval($a['x']['y']);", "eval"),
+            ("$a['x']['y'] = $_POST['x']; foreach ($a['x'] as $v) { eval($v); }", "eval"),
             ("preg_replace($_POST['a'], $_POST['b'], $_POST['c']);", "eval"),
         ] {
             assert_eq!(kinds(code), [kind], "{code}");
@@ -1560,6 +1796,20 @@ mod tests {
             "$t = preg_replace('/[^a-z,]/', '', $_GET['t']); system('dump ' . escapeshellarg(DB) . ' ' . str_replace(',', ' ', $t));",
             "$c = preg_replace('/[^a-z]/', '', $_POST['c']); file_put_contents($c . '.json', $_POST['s']);",
             "$f = 'trim'; $f($_GET['a']);",
+            "$f = 'logs/' . $_GET['n'] . '.txt'; $h = fopen($f, 'a'); fwrite($h, $_POST['d']);",
+            "file_put_contents('logs/' . $_GET['n'] . '.txt', $_POST['d']);",
+            "$m = $_POST['m']; if (isset($m)) { $o->$m($_POST['a']); }",
+            "$m = $_POST['m']; if (method_exists($o, $m)) { call_user_func(array($o, $m), $_POST['a']); }",
+            "$a['x'] = $_POST['x']; $a['f'] = 'list.txt'; $h = fopen($a['f'], 'a'); fwrite($h, $a['x']);",
+            "$a['x'] = $_POST['x']; $a = []; eval($a);",
+            "$a['l']['x'] = $_POST['x']; $a['l']['f'] = 'l.txt'; $h = fopen($a['l']['f'], 'a'); fwrite($h, $a['l']['x']);",
+            "$f = $_GET['do']; if (function_exists($f)) { $f(); }",
+            "$a = $_GET['a']; if (isset($pages[$a])) { include $a; }",
+            "if (isset($pages[$_GET['a']])) { include $_GET['a']; }",
+            "$f = 'config.php'; file_put_contents($f, '<?php $name = ' . var_export($_POST['n'], true) . ';');",
+            "list($a, $b) = explode('|', 'x|y'); $a($_GET['x']);",
+            "if ($_GET['a']) ($b);",
+            "foreach ($row as $k => $v) { $$k = $v; } include $file;",
             "$class = $_GET['page']; $page = new $class(); $page->show();",
             "preg_replace('/' . $_GET['q'] . '/i', '<b>x</b>', $text);",
             "file_put_contents('visits.log', $_SERVER['HTTP_USER_AGENT']);",
