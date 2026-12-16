@@ -18,6 +18,12 @@ from open-source projects, and shows only problems, with the reason and line. It
 that list from scr34m.github.io. Without it, the scan still runs, with a warning and more
 false alarms.
 
+`--site` also follows visitor input through the code of each PHP file. It reports places
+where what a visitor sends is run as code or a command, chooses what runs, or is saved as a
+file they name, even if no signature knows the file. It only reads the files: nothing is
+run, and the site does not have to be online. These results start with `[input:`. They can
+also be security holes in ordinary code rather than malware. Either way, look at them.
+
 If the site contains WordPress, `--site` also compares it with the official files from
 api.wordpress.org. It reports core files that were changed, and code in `wp-admin` or
 `wp-includes` that is not part of WordPress. This can find malware that no signature
@@ -133,6 +139,15 @@ cookie, hiding errors with `ini_set`, and redirects based on the referrer.
 - Control characters in file names are escaped in the output.
 - The combined whitelist is cached in `~/.cache/malscanit` (or `$XDG_CACHE_HOME`, or `%LOCALAPPDATA%` on Windows).
 
+## What following input does not find
+
+- Input that passes from one file to another.
+- Malware that does not wait for a visitor, such as code that only fetches a remote file.
+- Input after a fixed start, such as `include "pages/$page"` or `` `host $ip` ``, because
+  ordinary code does that too. `--strict` reports such commands, but not such includes.
+- Uploads saved under the visitor's file name.
+- Function names built in ways that need the code to run.
+
 ## Code
 
 ```
@@ -140,6 +155,7 @@ src/main.rs            options and exit status
 src/scanner.rs         directory walk, threads, checks on each file
 src/matcher.rs         literal, regex and entropy matching
 src/php_structure.rs   --ast checks
+src/flow.rs            --follow-input: from visitor input to where it is run
 src/rules.rs           signature files
 src/whitelist.rs       MD5 lists and downloads
 src/report.rs          text and JSON output

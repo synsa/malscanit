@@ -10,11 +10,11 @@ pub struct Hit {
 }
 
 /// Limits for one file, so a hostile one cannot exhaust memory or time.
-const MAX_TOKENS: usize = 4_000_000;
-const MAX_HITS: usize = 1_000;
+pub(crate) const MAX_TOKENS: usize = 4_000_000;
+pub(crate) const MAX_HITS: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Name,
     Variable,
     /// A constant string; the token text is its contents, without quotes.
@@ -26,28 +26,28 @@ enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Token<'a> {
-    kind: Kind,
-    text: &'a [u8],
-    offset: usize,
+pub(crate) struct Token<'a> {
+    pub kind: Kind,
+    pub text: &'a [u8],
+    pub offset: usize,
 }
 
-fn name_start(b: u8) -> bool {
+pub(crate) fn name_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
 }
 
-fn name_char(b: u8) -> bool {
+pub(crate) fn name_char(b: u8) -> bool {
     name_start(b) || b.is_ascii_digit()
 }
 
-struct Lexer<'a> {
+pub(crate) struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
     tokens: Vec<Token<'a>>,
 }
 
 impl<'a> Lexer<'a> {
-    fn tokenize(src: &'a [u8]) -> Vec<Token<'a>> {
+    pub(crate) fn tokenize(src: &'a [u8]) -> Vec<Token<'a>> {
         let mut lexer = Lexer { src, pos: 0, tokens: Vec::new() };
         while lexer.skip_html() && lexer.lex_php() {}
         lexer.tokens
@@ -229,7 +229,7 @@ impl<'a> Lexer<'a> {
     }
 }
 
-fn has_e_modifier(regex: &[u8]) -> bool {
+pub(crate) fn has_e_modifier(regex: &[u8]) -> bool {
     let regex = regex.trim_ascii_start();
     let Some((&open, body)) = regex.split_first() else { return false };
     let close = match open {

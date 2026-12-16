@@ -1,5 +1,6 @@
 //! Signature-based scanner for PHP malware. See README.md.
 
+pub mod flow;
 pub mod matcher;
 pub mod official;
 pub mod php_structure;

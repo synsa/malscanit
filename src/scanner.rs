@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
+use crate::flow::find_input_flows;
 use crate::matcher::{LiteralSet, RegexSet, find_high_entropy_string};
 use crate::official::Release;
 use crate::php_structure::find_suspicious;
@@ -32,6 +33,8 @@ pub struct Options {
     pub strict: bool,
     pub entropy_threshold: Option<f64>,
     pub structure: bool,
+    /// Follow visitor input through each file's code.
+    pub follow_input: bool,
     /// Where to read signatures; `None` uses the ones in the binary.
     pub rules_dir: Option<PathBuf>,
     /// Larger files are reported as not scanned.
@@ -52,6 +55,7 @@ impl Default for Options {
             strict: false,
             entropy_threshold: None,
             structure: false,
+            follow_input: false,
             rules_dir: None,
             max_bytes: 64 << 20,
             jobs: thread::available_parallelism().map_or(1, |n| n.get()),
@@ -218,6 +222,16 @@ impl Scanner {
             && (!found || no_stop)
         {
             incomplete_checks += set.find(content, &mut record);
+        }
+        if self.options.follow_input && (matches.is_empty() || no_stop) {
+            let limit = if no_stop { usize::MAX } else { 1 };
+            let (hits, complete) = find_input_flows(content, self.options.strict);
+            incomplete_checks += usize::from(!complete && (no_stop || hits.is_empty()));
+            matches.extend(hits.into_iter().take(limit).map(|hit| Match {
+                pattern: format!("[input:{}]", hit.kind).into(),
+                comment: [b"# ", &hit.detail[..]].concat(),
+                line: line_at(hit.offset),
+            }));
         }
         if let Some(threshold) = self.options.entropy_threshold
             && (matches.is_empty() || no_stop)

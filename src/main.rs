@@ -72,6 +72,9 @@ struct Args {
     /// Flag eval, $f(), create_function, assert and preg_replace /e
     #[arg(long, help_heading = "Detection")]
     ast: bool,
+    /// Follow visitor input through the code to where it is run or saved; part of --site
+    #[arg(long, help_heading = "Detection")]
+    follow_input: bool,
     /// Read definitions/, base64_patterns/ and whitelist.txt from here
     #[arg(long, value_name = "DIR", help_heading = "Detection")]
     rules_dir: Option<PathBuf>,
@@ -196,6 +199,7 @@ fn run(args: Args) -> Result<u8> {
         strict: args.strict,
         entropy_threshold: args.entropy_threshold.or(args.entropy.then_some(5.3)),
         structure: args.ast,
+        follow_input: args.follow_input || args.site,
         rules_dir: args.rules_dir,
         max_bytes: args.max_size << 20,
         jobs: args.jobs.map_or(defaults.jobs, usize::from),
