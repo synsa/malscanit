@@ -20,7 +20,8 @@ const FAILED: u8 = 2;
 
 /// Scan websites for PHP malware and web shells.
 #[derive(Parser)]
-#[command(version = env!("MALSCANIT_VERSION"), after_help = "Exit status: 0 clean, 1 malware found, 2 error or incomplete scan")]
+#[command(version = env!("MALSCANIT_VERSION"), after_help = "Exit status: 0 clean, 1 malware found, 2 error or incomplete scan\n\n\
+    Scanning never changes anything. To move what was found out of a site, see: malscanit quarantine --help")]
 struct Args {
     /// Directories or files to scan
     paths: Vec<OsString>,
@@ -153,6 +154,47 @@ struct Args {
     disable_stats: bool,
 }
 
+/// Move files that a scan finds out of a web folder, and back. Nothing is deleted.
+///
+/// First `list`, which changes nothing in the web folder. Read and edit the list: a line
+/// that starts with # is left alone. HIGH files are on, and MEDIUM and LOW ones are off.
+/// Then `move`. Block visitors first if you can, or malware can come back meanwhile.
+#[derive(Parser)]
+#[command(name = "malscanit quarantine", bin_name = "malscanit quarantine")]
+enum Quarantine {
+    /// Scan WEB as --site does, and write what would move to a new file
+    List {
+        /// WEB holds several sites, such as /user/web
+        #[arg(long)]
+        each: bool,
+        /// Also list every file identical to FILE, which you know is bad (repeatable)
+        #[arg(long, value_name = "FILE")]
+        like: Vec<PathBuf>,
+        /// Folder to scan
+        web: PathBuf,
+        /// File to create, outside WEB
+        list: PathBuf,
+    },
+    /// Move the files in LIST that have not changed since
+    Move {
+        /// The same folder as for list
+        web: PathBuf,
+        /// What list wrote
+        list: PathBuf,
+        /// Folder to create, outside WEB; only you can open it
+        quarantine: PathBuf,
+    },
+    /// Put files back, without replacing any that are there now
+    Undo {
+        /// The same folder as for list
+        web: PathBuf,
+        /// The folder that move created
+        quarantine: PathBuf,
+        /// Only this file, as a path in WEB
+        file: Option<PathBuf>,
+    },
+}
+
 /// Expands `{a,b}` and wildcards in a path that does not exist as written.
 fn expand(arg: &OsString) -> Result<Vec<PathBuf>> {
     fn braces(s: &str) -> Vec<String> {
@@ -212,7 +254,21 @@ impl Drop for Saved {
     }
 }
 
+/// What to scan.
+enum Targets {
+    Together(Vec<PathBuf>),
+    Each(Vec<Site>),
+}
+
 fn run(args: Args) -> Result<u8> {
+    let (job, targets) = prepare(args)?;
+    match targets {
+        Targets::Together(roots) => job.run_one(&roots),
+        Targets::Each(sites) => job.run_each(sites),
+    }
+}
+
+fn prepare(args: Args) -> Result<(Job, Targets)> {
     let mut roots = Vec::new();
     for arg in args.directory.iter().chain(&args.paths) {
         roots.extend(expand(arg)?);
@@ -300,7 +356,7 @@ fn run(args: Args) -> Result<u8> {
         stats: !args.disable_stats,
         save: args.save,
     };
-    if args.each { job.run_each(sites) } else { job.run_one(&roots) }
+    Ok((job, if args.each { Targets::Each(sites) } else { Targets::Together(roots) }))
 }
 
 /// What to do for each site, or for everything at once.
@@ -494,6 +550,101 @@ impl Job {
     }
 }
 
+#[cfg(not(unix))]
+fn run_quarantine(_: Quarantine) -> Result<u8> {
+    Err("quarantine is not available on Windows".into())
+}
+
+#[cfg(unix)]
+fn run_quarantine(command: Quarantine) -> Result<u8> {
+    use malscanit::quarantine::{self, List};
+
+    let full = |path: &Path| platform::full_path(path).map_err(|e| format!("{}: {e}", shown(path)));
+    match command {
+        Quarantine::List { each, like, web, list: file } => {
+            let web = full(&web)?;
+            if fs::symlink_metadata(&file).is_ok() {
+                return Err(format!("{} exists already", shown(&file)).into());
+            }
+            let mut list = List::new(&web)?;
+            let mut scan: Vec<OsString> = vec!["malscanit".into(), "--site".into()];
+            scan.extend(each.then(|| "--each".into()));
+            scan.extend(["--".into(), web.into()]);
+            let (job, targets) = prepare(Args::parse_from(scan))?;
+            let sites = match targets {
+                Targets::Together(roots) => roots.into_iter().map(|root| Site { root, skip: HashSet::new() }).collect(),
+                Targets::Each(sites) => sites,
+            };
+            let mut total = Stats::default();
+            for (i, Site { root, skip }) in sites.iter().enumerate() {
+                eprintln!("Scanning {} of {}: {}", i + 1, sites.len(), shown(root));
+                let stats = job.scanner.run_except(std::slice::from_ref(root), skip, |result| {
+                    if let Outcome::Scanned { matches, severity: Some(severity), changed, .. } = &result.outcome {
+                        list.add(&result.path, matches, *severity, *changed);
+                    }
+                    Ok(())
+                });
+                total.add(&stats?);
+            }
+            for known in &like {
+                let found = list.add_like(known)?;
+                eprintln!("{found} files are identical to {}", shown(known));
+            }
+            list.save(&file)?;
+            for (path, why) in &list.problems {
+                eprintln!("Warning: not listed, check it by hand: {}: {why}", shown(path));
+            }
+            println!(
+                "Will move: {} rated high, {} identical to a file you named.\n\
+                 Will stay unless you remove the # in front: {} medium, {} low.",
+                list.count("HIGH"),
+                list.count("SAME"),
+                list.count("MEDIUM"),
+                list.count("LOW"),
+            );
+            if list.replace() > 0 {
+                println!("{} are marked REPLACE: if the site uses them, it needs clean copies.", list.replace());
+            }
+            println!("Nothing has moved yet. Read and edit {}, then use: malscanit quarantine move", shown(&file));
+            eprint!("{}", warnings(&total));
+            let incomplete = !list.problems.is_empty() || total.not_scanned + total.incomplete_checks > 0;
+            Ok(if incomplete { FAILED } else { CLEAN })
+        }
+        Quarantine::Move { web, list, quarantine } => {
+            let web = full(&web)?;
+            let running = quarantine::running(&web, &list)?;
+            if !running.is_empty() {
+                let names = running.into_iter().collect::<Vec<_>>().join(", ");
+                eprintln!("Warning: the owner of these files still has programs running here ({names}). If visitors can reach the site, malware can come back.");
+            }
+            let report = quarantine::store(&web, &list, &quarantine)?;
+            let replace: Vec<_> = report.moved.iter().filter(|e| e.replace).collect();
+            if !replace.is_empty() {
+                println!("If the site uses these, it needs clean copies of them:");
+                for entry in replace {
+                    println!("  {}", shown(&entry.path));
+                }
+            }
+            Ok(finish(&report, &format!("moved to {}", shown(&quarantine))))
+        }
+        Quarantine::Undo { web, quarantine, file } => {
+            // The name in the web folder may not exist now, so only its start can be made full.
+            let (web, given) = (full(&web)?, web);
+            let file = file.map(|f| f.strip_prefix(&given).map(Path::to_path_buf).unwrap_or(f));
+            Ok(finish(&quarantine::restore(&web, &quarantine, file.as_deref())?, "put back"))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn finish(report: &malscanit::quarantine::Report, done: &str) -> u8 {
+    for (path, why) in &report.skipped {
+        eprintln!("Skipped: {path}: {why}");
+    }
+    println!("{} files {done}, {} skipped.", report.moved.len(), report.skipped.len());
+    if report.skipped.is_empty() { CLEAN } else { FAILED }
+}
+
 fn shown(path: &Path) -> String {
     printable(path.as_os_str().as_encoded_bytes())
 }
@@ -538,12 +689,23 @@ fn status(stats: &Stats, failed: bool) -> u8 {
 }
 
 fn main() -> ExitCode {
+    // Not a subcommand of `Args`, where it could be a path to scan. For a folder of
+    // this name, use `./quarantine`.
+    let mut words = std::env::args_os();
+    if words.by_ref().nth(1).is_some_and(|word| word == "quarantine") {
+        let words = std::iter::once("malscanit quarantine".into()).chain(words);
+        return exit(run_quarantine(Quarantine::parse_from(words)));
+    }
     let args = Args::parse();
     if args.directory.is_empty() && args.paths.is_empty() {
         let kind = clap::error::ErrorKind::MissingRequiredArgument;
         Args::command().error(kind, "no directory specified").exit();
     }
-    ExitCode::from(run(args).unwrap_or_else(|e| {
+    exit(run(args))
+}
+
+fn exit(result: Result<u8>) -> ExitCode {
+    ExitCode::from(result.unwrap_or_else(|e| {
         // The reader closing the pipe (`| head`) is not worth a message.
         let closed = e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe);
         if !closed {

@@ -309,3 +309,53 @@ fn save_in_a_folder() {
     assert_eq!(reports(), want.map(|n| format!("scan_results-{n}")));
     assert_eq!(fs::read_dir(dir.path().join("one/a.com")).unwrap().count(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn quarantine() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let write = |name: &str, text: &str| {
+        fs::create_dir_all(p.join(name).parent().unwrap()).unwrap();
+        fs::write(p.join(name), text).unwrap();
+    };
+    write("web/one/index.php", SHELL);
+    write("web/one/images/a b\n.php", SHELL);
+    write("web/two/fine.php", "<?php echo 1;\n");
+    write("web/two/copy.txt", "known bad");
+    write("known", "known bad");
+    let run = |args: &[&str]| {
+        let out = malscanit(p, &[&["quarantine"], args].concat());
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.code().unwrap(), String::from_utf8(text).unwrap())
+    };
+
+    let (status, text) = run(&["list", "--each", "--like", "known", "web", "list"]);
+    assert_eq!(status, 0, "{text}");
+    let list = fs::read_to_string(p.join("list")).unwrap();
+    let files: Vec<_> = list.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect::<Vec<_>>()).collect();
+    let files: Vec<_> = files.iter().map(|f| (f[0], f[1], f[3])).collect();
+    let want = [
+        ("HIGH", "-", "one/images/a b\\x0a.php"),
+        ("HIGH", "REPLACE", "one/index.php"),
+        ("SAME", "-", "two/copy.txt"),
+    ];
+    assert_eq!(files, want, "{list}");
+    assert!(p.join("web/one/index.php").exists(), "a list must change nothing");
+    assert_eq!(run(&["list", "web", "list"]).0, 2, "must not replace a list");
+
+    // The user leaves one alone, and one changes.
+    fs::write(p.join("list"), list.replace("SAME", " #SAME")).unwrap();
+    write("web/one/index.php", "<?php // cleaned\n");
+    let (status, text) = run(&["move", "web", "list", "q"]);
+    assert_eq!(status, 2, "{text}");
+    assert!(text.contains("one/index.php: it has changed") && text.contains("1 files moved to q, 1 skipped"), "{text}");
+    assert!(p.join("web/one/index.php").exists() && p.join("web/two/copy.txt").exists());
+    assert!(!p.join("web/one/images/a b\n.php").exists());
+
+    let (status, text) = run(&["undo", "web", "q", "web/one/images/a b\n.php"]);
+    assert_eq!(status, 0, "{text}");
+    assert_eq!(fs::read_to_string(p.join("web/one/images/a b\n.php")).unwrap(), SHELL);
+    assert_eq!(run(&["--help"]).0, 0);
+    assert_eq!(run(&[]).0, 2);
+}

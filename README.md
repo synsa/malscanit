@@ -62,10 +62,6 @@ not followed, and a warning names them.
 Do not use `--each` for a `public_html` that is a site itself with others inside it. Scan
 that as one site: `malscanit --site public_html`.
 
-`scripts/quarantine.sh` moves reported files out of a web folder on Linux, and can put them
-back. It first writes a list to read and edit, and moves nothing until it is run again with
-that list. Run it without arguments for help.
-
 Without `--site`, only `.php` files are scanned and every file is listed, as in
 php-malware-scanner:
 
@@ -74,7 +70,8 @@ malscanit -k -c -L /path/to/code                    # only problems, with the re
 malscanit -k -c -s --strict --entropy --ast <path>  # every check, every match
 ```
 
-`malscanit --help` lists every option. It only reads the site and never changes it.
+`malscanit --help` lists every option. Scanning only reads the site
+and never changes it; only `quarantine`, below, does.
 
 ### Reading the results
 
@@ -106,6 +103,31 @@ were not fully checked.
 
 Files over 64 MB are not scanned; raise the limit with `--max-size`. On a busy server,
 run it as `nice malscanit --jobs 2 ...`. Run it as a user with no more access than it needs.
+
+### Moving files out of a site
+
+On Linux and macOS, `quarantine` moves files out of a web folder and can put them back. It
+never deletes a file. Scanning and moving are separate steps, with a list to read in between:
+
+```bash
+malscanit quarantine list --each /user/web list.tsv     # scan as --site does; changes nothing
+nano list.tsv                                           # a line that starts with # is left alone
+malscanit quarantine move /user/web list.tsv /backups/quarantine
+malscanit quarantine undo /user/web /backups/quarantine [FILE]
+```
+
+Leave out `--each` if the folder is one site. `HIGH` files are on in the list, and `MEDIUM`
+and `LOW` ones are off: remove the `#` to move one too. `--like FILE` also lists every file
+identical to one that you know is bad. `REPLACE` marks files that the site may need, such as
+`index.php`: if it uses them, put back clean copies after the move.
+
+Block visitors before the move if you can, or malware may create its files again. The
+quarantine is a new folder outside the site, which only the user who ran the command can
+open. It needs enough free space for the files. A file is skipped, with the reason, if it
+changed after it was listed, or if it or its folder is now a link. `undo` never replaces a
+file that is there now.
+
+Exit status: `0` everything done, `2` something was skipped or went wrong.
 
 ## Build and install
 
@@ -221,6 +243,7 @@ src/report.rs          text and JSON output
 src/platform.rs        differences between Unix and Windows
 src/official.rs        comparison with a release's official files
 src/severity.rs        --rate: combines what was found into a rating
+src/quarantine.rs      quarantine: moves files out of a site, and back
 src/site.rs            --site: file types, and finding WordPress
 tests/cli.rs           end-to-end tests
 tests/signatures.rs    checks our own rules against samples

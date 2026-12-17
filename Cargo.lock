@@ -454,6 +454,7 @@ dependencies = [
  "libc",
  "md-5",
  "pcre2",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

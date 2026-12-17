@@ -6,6 +6,8 @@ pub mod official;
 pub mod php_structure;
 pub mod place;
 pub mod platform;
+#[cfg(unix)]
+pub mod quarantine;
 pub mod report;
 pub mod rules;
 pub mod scanner;
