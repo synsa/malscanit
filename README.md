@@ -62,6 +62,10 @@ not followed, and a warning names them.
 Do not use `--each` for a `public_html` that is a site itself with others inside it. Scan
 that as one site: `malscanit --site public_html`.
 
+`scripts/quarantine.sh` moves reported files out of a web folder on Linux, and can put them
+back. It first writes a list to read and edit, and moves nothing until it is run again with
+that list. Run it without arguments for help.
+
 Without `--site`, only `.php` files are scanned and every file is listed, as in
 php-malware-scanner:
 
