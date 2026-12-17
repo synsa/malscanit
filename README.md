@@ -28,7 +28,8 @@ also be security holes in ordinary code rather than malware. Either way, look at
 `--site` also uses where a file is as evidence, whatever software the site uses. These
 results start with `[place:`:
 
-- PHP code in an `uploads` folder. A few plugins do this, so look before deleting.
+- PHP code in an `uploads` folder, or in a hidden folder such as `.fonts`. Some software
+  does this, so look before deleting. Folders of common developer tools are left out.
 - PHP in or below a folder such as `images`, `css` or `fonts` that sends mail, runs commands
   or hides what it does. Scripts that only make a thumbnail or stylesheet are not reported,
   nor are folders that hold mostly code, whatever their name.
@@ -57,6 +58,22 @@ malscanit -k -c -s --strict --entropy --ast <path>  # every check, every match
 `malscanit --help` lists every option. It only reads the site and never changes it.
 
 ### Reading the results
+
+With `--site`, each file is rated from everything found in it, and the worst come first:
+
+| Rating | Meaning |
+| --- | --- |
+| `HIGH` | Very likely malware. |
+| `MEDIUM` | Could be malware, a security hole or unusual software. Look at it. |
+| `LOW` | One weak sign, which ordinary code often has too. Look at these last. |
+
+Different signs in one file add up, and so do a bad place and a file that is not part of the
+official WordPress. The rating is a guide to what to look at first: malware can be `LOW`,
+and a `HIGH` file still needs a look before it is deleted. The line shows the strongest
+reasons and how many more there are; `-s` shows them all. With `--json` the rating is in `severity`,
+and files stay in folder order.
+
+Without `--site`:
 
 | Status | Meaning |
 | --- | --- |
@@ -132,7 +149,8 @@ One pattern per line. A line starting with `#` describes the patterns below it. 
 `--rules-dir <dir>`. A php-malware-scanner checkout works as that directory.
 
 Put new rules in `patterns_extra_re.txt`, so the other files can be updated from
-php-malware-scanner. Each one needs a sample in `tests/signatures/malicious.txt`, and
+php-malware-scanner. A note in brackets at the end of a
+description, such as "(often harmless)", lowers the rating. Each one needs a sample in `tests/signatures/malicious.txt`, and
 `tests/signatures/benign.txt` holds ordinary code that must not match. Some techniques
 are left out because normal sites use them too: `extract($_REQUEST)`, `unserialize` on a
 cookie, hiding errors with `ini_set`, and redirects based on the referrer.
@@ -183,6 +201,7 @@ src/whitelist.rs       MD5 lists and downloads
 src/report.rs          text and JSON output
 src/platform.rs        differences between Unix and Windows
 src/official.rs        comparison with a release's official files
+src/severity.rs        --rate: combines what was found into a rating
 src/site.rs            --site: file types, and finding WordPress
 tests/cli.rs           end-to-end tests
 tests/signatures.rs    checks our own rules against samples

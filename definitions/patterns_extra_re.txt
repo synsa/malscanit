@@ -1,5 +1,6 @@
 # Rules added to php-malware-scanner's own. Same format as patterns_re.txt.
 # Each comment is shown to the person running the scan, so say what was found.
+# A note in brackets at the end lowers the file's rating: see Sign in src/severity.rs.
 # Every rule needs a sample in tests/signatures/malicious.txt that it matches.
 
 # Request data run as code or as a shell command
@@ -41,7 +42,7 @@ mb_eregi?_replace\s*\([^;]{1,200},\s*['\"][imxlsz]*e[imxlsz]*['\"]\s*\)
 # eval inside an __invoke wrapper
 __invoke\s*\([^)]{0,60}\)\s*\{\s*@?\s*(?:return\s+)?@?eval\s*\(
 
-# Includes a file chosen by the request
+# Includes a file chosen by the request (can be a mistake in ordinary code)
 (?<![\w$>:])(?:include|require)(?:_once)?\b\s*\(?\s*@?[\"{]{0,2}\$\{?_(?:GET|POST|REQUEST|COOKIE)\b\s*\}?\s*\[
 
 # Includes code from a URL, temporary folder or stream
@@ -92,7 +93,7 @@ file_put_contents\s*\([^;]{0,200}\.ph(?:p\d?|tml|ar)['\"]\s*,[^;]{0,60}(?:base64
 # Copies a remote file to a PHP file
 (?<![\w$>:])copy\s*\(\s*['\"](?:https?|ftp)://[^;]{1,200}\.ph(?:p\d?|tml|ar)['\"]\s*\)
 
-# Upload saved under any name the visitor chooses
+# Upload saved under any name the visitor chooses (can be a mistake in ordinary code)
 (?<![\w$>:])(?:copy|move_uploaded_file)\s*\(\s*\$_FILES[^,;]{1,60}tmp_name['\"]?\s*\]\s*,\s*\$_FILES[^,;)]{1,60}\[\s*['\"]?name['\"]?\s*\]\s*\)
 
 # Reverse shell

@@ -17,6 +17,7 @@ use crate::php_structure::find_suspicious;
 use crate::place::{self, Folders, Place};
 use crate::platform;
 use crate::rules::{self, Rule};
+use crate::severity::{self, Severity, Sign};
 use crate::whitelist::{Md5, Whitelist, md5};
 use crate::Result;
 
@@ -38,6 +39,8 @@ pub struct Options {
     pub follow_input: bool,
     /// Use where a file is as evidence, and look for PHP in pictures.
     pub location: bool,
+    /// Run every check on each file, and rate what they found together.
+    pub rate: bool,
     /// Where to read signatures; `None` uses the ones in the binary.
     pub rules_dir: Option<PathBuf>,
     /// Larger files are reported as not scanned.
@@ -60,6 +63,7 @@ impl Default for Options {
             structure: false,
             follow_input: false,
             location: false,
+            rate: false,
             rules_dir: None,
             max_bytes: 64 << 20,
             jobs: thread::available_parallelism().map_or(1, |n| n.get()),
@@ -73,6 +77,7 @@ pub struct Match {
     pub comment: Vec<u8>,
     /// 0 if the match is about the whole file.
     pub line: usize,
+    pub sign: Sign,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +88,8 @@ pub enum Outcome {
         changed: i64,
         whitelisted: bool,
         matches: Vec<Match>,
+        /// `None` without `Options::rate`, or if nothing was found.
+        severity: Option<Severity>,
         /// Checks abandoned because the file hit a resource limit.
         incomplete_checks: usize,
     },
@@ -100,6 +107,8 @@ pub struct Stats {
     pub directories: usize,
     pub files: usize,
     pub infected: usize,
+    /// How many of them are rated high, medium and low.
+    pub rated: [usize; 3],
     pub whitelisted: usize,
     /// Files and directories.
     pub not_scanned: usize,
@@ -111,6 +120,7 @@ fn disguised() -> Match {
         pattern: b"[place:disguised]".to_vec(),
         comment: b"# PHP code hidden in a file that should only hold a picture, font, sound or document".to_vec(),
         line: 0,
+        sign: Sign::Strong,
     }
 }
 
@@ -158,29 +168,37 @@ impl Scanner {
             let sets = sets.iter().map(|a| LiteralSet::new(a.rules(dir)?, false)).collect::<Result<_>>()?;
             (sets, None, None)
         } else {
-            let noisy: HashSet<Vec<u8>> = match !options.strict && rules::NOISY.is_available(dir) {
+            let noisy: HashSet<Vec<u8>> = match rules::NOISY.is_available(dir) {
                 true => rules::NOISY.rules(dir)?.into_iter().map(|r| r.pattern).collect(),
                 false => HashSet::new(),
             };
             let descriptions = rules::Descriptions::load(dir)?;
             let load = |asset: rules::Asset| -> Result<Vec<Rule>> {
                 let mut rules = asset.rules(dir)?;
-                rules.retain(|r| !noisy.contains(&r.pattern));
+                rules.retain(|r| options.strict || !noisy.contains(&r.pattern));
                 for rule in &mut rules {
                     if let Some(text) = descriptions.get(rule) {
                         rule.comment = text.clone();
                     }
+                    let usual = if noisy.contains(&rule.pattern) { Sign::Weak } else { Sign::Medium };
+                    rule.sign = Sign::of_rule(&rule.comment, usual);
                 }
                 Ok(rules)
             };
             let mut raw = load(rules::RAW)?;
             if options.extra_check {
-                let extra = |p: &[u8]| Rule { pattern: p.to_vec(), comment: b"# ".to_vec() };
+                let extra = |p: &[u8]| Rule { pattern: p.to_vec(), comment: b"# ".to_vec(), sign: Sign::Weak };
                 raw.extend([extra(b"googleBot"), extra(b"htaccess")]);
             }
             let sets = vec![LiteralSet::new(raw, false)?, LiteralSet::new(load(rules::IRAW)?, true)?];
             let extra = match rules::EXTRA_REGEX.is_available(dir) {
-                true => Some(RegexSet::new(rules::EXTRA_REGEX.rules(dir)?)?),
+                true => {
+                    let mut rules = rules::EXTRA_REGEX.rules(dir)?;
+                    for rule in &mut rules {
+                        rule.sign = Sign::of_rule(&rule.comment, Sign::Strong);
+                    }
+                    Some(RegexSet::new(rules)?)
+                }
                 false => None,
             };
             (sets, extra, Some(RegexSet::new(load(rules::REGEX)?)?))
@@ -199,17 +217,18 @@ impl Scanner {
     pub fn scan_content(&self, content: &[u8], changed: i64) -> Outcome {
         let hash = md5(content);
         if self.whitelist.contains(&hash) {
-            return Outcome::Scanned { md5: hash, changed, whitelisted: true, matches: vec![], incomplete_checks: 0 };
+            return Outcome::Scanned { md5: hash, changed, whitelisted: true, matches: vec![], severity: None, incomplete_checks: 0 };
         }
 
-        let no_stop = self.options.no_stop;
-        let line_at = |offset: usize| content[..offset].iter().filter(|&&b| b == b'\n').count() + 1;
+        let no_stop = self.options.no_stop || self.options.rate;
+        // Offsets at first; turned into line numbers together at the end.
         let mut matches: Vec<Match> = Vec::new();
         let mut record = |rule: &Rule, offset: usize| {
             matches.push(Match {
                 pattern: rule.pattern.clone(),
                 comment: rule.comment.clone(),
-                line: line_at(offset),
+                line: offset,
+                sign: rule.sign,
             });
             if no_stop { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
         };
@@ -242,7 +261,8 @@ impl Scanner {
             matches.extend(hits.into_iter().take(limit).map(|hit| Match {
                 pattern: format!("[input:{}]", hit.kind).into(),
                 comment: [b"# ", &hit.detail[..]].concat(),
-                line: line_at(hit.offset),
+                line: hit.offset,
+                sign: Sign::of_input(hit.kind),
             }));
         }
         if let Some(threshold) = self.options.entropy_threshold
@@ -252,7 +272,8 @@ impl Scanner {
             matches.push(Match {
                 pattern: format!("[entropy:{}]", (entropy * 100.0).round() / 100.0).into(),
                 comment: "# High-entropy string literal — possible obfuscation/encoding".into(),
-                line: line_at(offset),
+                line: offset,
+                sign: Sign::Weak,
             });
         }
         if self.options.structure && (matches.is_empty() || no_stop) {
@@ -262,10 +283,24 @@ impl Scanner {
             matches.extend(hits.into_iter().take(limit).map(|hit| Match {
                 pattern: format!("[ast:{}]", hit.kind).into(),
                 comment: [b"# ", &hit.detail[..]].concat(),
-                line: line_at(hit.offset),
+                line: hit.offset,
+                sign: Sign::Weak,
             }));
         }
-        Outcome::Scanned { md5: hash, changed, whitelisted: false, matches, incomplete_checks }
+        // Someone has to look at the file anyway, so what was not checked matters less.
+        if self.options.rate && !self.options.no_stop && !matches.is_empty() {
+            incomplete_checks = 0;
+        }
+        let mut order: Vec<usize> = (0..matches.len()).collect();
+        order.sort_unstable_by_key(|&i| matches[i].line);
+        let (mut line, mut from) = (1, 0);
+        for i in order {
+            let offset = matches[i].line;
+            line += content[from..offset].iter().filter(|&&b| b == b'\n').count();
+            from = offset;
+            matches[i].line = line;
+        }
+        Outcome::Scanned { md5: hash, changed, whitelisted: false, matches, severity: None, incomplete_checks }
     }
 
     /// Looks for PHP at both ends of a picture or similar file.
@@ -287,6 +322,7 @@ impl Scanner {
             md5: md5(&content),
             changed: platform::changed(&meta),
             whitelisted: false,
+            severity: found.as_ref().filter(|_| self.options.rate).map(|_| Severity::High),
             matches: found.into_iter().collect(),
             incomplete_checks: 0,
         })
@@ -325,9 +361,12 @@ impl Scanner {
                 let mut outcome = self.scan_content(&content, changed);
                 // Shown even with a signature match: the two together are close to proof.
                 // Every release is asked, so a fake install inside a real one hides nothing.
-                if let Outcome::Scanned { whitelisted: false, matches, .. } = &mut outcome {
+                if let Outcome::Scanned { whitelisted: false, matches, severity, .. } = &mut outcome {
                     self.add_place(name, place, &content, matches);
                     matches.extend(self.releases.iter().find_map(|r| r.check(path, &content)));
+                    if self.options.rate {
+                        *severity = severity::rate(matches, place);
+                    }
                 }
                 outcome
             })
@@ -341,17 +380,25 @@ impl Scanner {
 
     /// Adds what the file's place says about it.
     fn add_place(&self, name: &[u8], place: &Place, content: &[u8], matches: &mut Vec<Match>) {
-        if let Some(first) = matches.first_mut() {
+        if !self.options.location {
+            return;
+        }
+        let rate = self.options.rate; // needs every sign, and adds the place itself
+        if let Some(first) = matches.first_mut().filter(|_| !rate) {
             if let Some(why) = place.why() {
                 first.comment.extend_from_slice(format!("; {why}").as_bytes());
             }
-        } else if self.options.location && name.to_ascii_lowercase().ends_with(b".ico") {
+            return;
+        }
+        if name.to_ascii_lowercase().ends_with(b".ico") {
             matches.extend(place::code_in_media(content).map(|_| disguised()));
-        } else if let Some(found) = place.check(name, content) {
+        }
+        if let Some(found) = place.check(name, content).filter(|f| f.sign != Sign::Place || matches.is_empty()) {
             matches.push(Match {
                 pattern: format!("[place:{}]", found.kind).into(),
                 comment: format!("# {}", found.detail).into(),
                 line: content[..found.offset].iter().filter(|&&b| b == b'\n').count() + 1,
+                sign: found.sign,
             });
         }
     }
@@ -490,7 +537,10 @@ impl Scanner {
                     stats.files += 1;
                     match &outcome {
                         Outcome::NotScanned(_) => stats.not_scanned += 1,
-                        Outcome::Scanned { whitelisted, matches, incomplete_checks, .. } => {
+                        Outcome::Scanned { whitelisted, matches, severity, incomplete_checks, .. } => {
+                            if let Some(severity) = severity {
+                                stats.rated[Severity::High as usize - *severity as usize] += 1;
+                            }
                             stats.whitelisted += usize::from(*whitelisted);
                             stats.infected += usize::from(!matches.is_empty());
                             stats.incomplete_checks += incomplete_checks;

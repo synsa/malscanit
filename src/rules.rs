@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::path::Path;
 
+use crate::severity::Sign;
 use crate::Result;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,8 @@ pub struct Rule {
     pub pattern: Vec<u8>,
     /// The last comment line seen before the pattern.
     pub comment: Vec<u8>,
+    /// How much a match says; set from the comment when the rules are loaded.
+    pub sign: Sign,
 }
 
 /// A signature file, with the copy compiled into the binary.
@@ -98,7 +101,7 @@ pub fn parse(text: &[u8]) -> Vec<Rule> {
             Entry::Occupied(e) => rules[*e.get()].comment = comment.to_vec(),
             Entry::Vacant(e) => {
                 e.insert(rules.len());
-                rules.push(Rule { pattern: pattern.to_vec(), comment: comment.to_vec() });
+                rules.push(Rule { pattern: pattern.to_vec(), comment: comment.to_vec(), sign: Sign::Medium });
             }
         }
     }

@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use clap::{CommandFactory, Parser};
 
 use malscanit::report::{self, local_time, printable, render};
-use malscanit::scanner::{self, Scanner};
+use malscanit::scanner::{self, Outcome, Scanner};
 use malscanit::whitelist::{self, Whitelist};
 use malscanit::{Result, platform, rules, site};
 
@@ -79,6 +79,9 @@ struct Args {
     /// Use where files are as evidence, and find PHP hidden in pictures; part of --site
     #[arg(long, help_heading = "Detection")]
     location: bool,
+    /// Rate each file HIGH, MEDIUM or LOW from all that was found in it, worst first; part of --site
+    #[arg(long, help_heading = "Detection")]
+    rate: bool,
     /// Read definitions/, base64_patterns/ and whitelist.txt from here
     #[arg(long, value_name = "DIR", help_heading = "Detection")]
     rules_dir: Option<PathBuf>,
@@ -120,7 +123,7 @@ struct Args {
     /// Hide WL results
     #[arg(short = 'w', long, help_heading = "Output")]
     hide_whitelist: bool,
-    /// %S status %T time %M md5 %F file %P pattern %C comment %L line
+    /// %S status %T time %M md5 %F file %P pattern %C comment %L line %R rating
     #[arg(short, long, value_name = "FORMAT", allow_hyphen_values = true, help_heading = "Output")]
     output_format: Option<String>,
     /// One JSON object per file; statistics go to stderr
@@ -228,6 +231,7 @@ fn run(args: Args) -> Result<u8> {
         }
     }
 
+    let rate = args.rate || args.site;
     let defaults = scanner::Options::default();
     let options = scanner::Options {
         extensions: if args.extension.is_empty() && args.site {
@@ -248,6 +252,7 @@ fn run(args: Args) -> Result<u8> {
         structure: args.ast,
         follow_input: args.follow_input || args.site,
         location: args.location || args.site,
+        rate,
         rules_dir: args.rules_dir,
         max_bytes: args.max_size << 20,
         jobs: args.jobs.map_or(defaults.jobs, usize::from),
@@ -265,6 +270,7 @@ fn run(args: Args) -> Result<u8> {
         color: terminal && !args.no_color && platform::has_color(),
         json: args.json,
         plain_paths: args.site,
+        one_line: rate && !args.no_stop,
         format: args.output_format,
     };
 
@@ -276,13 +282,31 @@ fn run(args: Args) -> Result<u8> {
         Some(file) => Box::new(file),
         None => Box::new(io::stdout().lock()),
     });
+    let mut rated = Vec::new();
     let stats = scanner.run(&roots, |result| {
-        out.write_all(render(&result, &output).as_bytes())?;
+        let text = render(&result, &output);
+        if rate && !args.json {
+            // The worst first, and files that could not be read last.
+            let severity = match &result.outcome {
+                Outcome::Scanned { severity, .. } => *severity,
+                Outcome::NotScanned(_) => None,
+            };
+            if !text.is_empty() {
+                rated.push((severity, text));
+            }
+            return Ok(());
+        }
+        out.write_all(text.as_bytes())?;
         if terminal {
             out.flush()?;
         }
         Ok(())
     })?;
+    rated.sort_by_key(|(severity, _)| std::cmp::Reverse(*severity)); // equal ones stay in order
+    for (_, text) in rated {
+        out.write_all(text.as_bytes())?;
+    }
+    let [high, medium, low] = stats.rated;
 
     if !args.disable_stats {
         let stamp = |t| local_time(t, "%Y-%m-%d %H:%M:%S");
@@ -298,6 +322,9 @@ fn run(args: Args) -> Result<u8> {
             stats.files,
             stats.infected,
         );
+        if rate {
+            text += &format!("Rated high: {high}, medium: {medium}, low: {low}\n");
+        }
         if stats.whitelisted > 0 {
             text += &format!("Total whitelisted: {}\n", stats.whitelisted);
         }
@@ -318,7 +345,8 @@ fn run(args: Args) -> Result<u8> {
     drop(out); // Windows cannot rename an open file
     if let Some(saved) = saved {
         if !args.json {
-            eprintln!("{} of {} files need a look", stats.infected, stats.files);
+            let rated = if rate { format!(": {high} high, {medium} medium, {low} low") } else { String::new() };
+            eprintln!("{} of {} files need a look{rated}", stats.infected, stats.files);
         }
         saved.finish()?;
     }

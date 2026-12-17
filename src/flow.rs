@@ -1390,9 +1390,9 @@ impl<'a> Flow<'a> {
     /// `name` says who chooses the function that is called with `args`. Old code
     /// often runs the function named in the address if it exists. A backdoor also
     /// gives it input.
-    fn called(&mut self, at: usize, name: Taint, args: &[Taint]) {
+    fn called(&mut self, at: usize, name: Taint, args: &[Taint], kind: &'static str) {
         let weak = if args.iter().any(|a| a.any() != 0) { name.weak } else { 0 };
-        self.sink(at, name.whole | weak, true, "call", "Visitor input chooses which function runs");
+        self.sink(at, name.whole | weak, true, kind, "Visitor input chooses which function runs");
     }
 
     /// `(...)(...)` or `${...}(...)`: what is called is in the brackets at `open`.
@@ -1412,7 +1412,7 @@ impl<'a> Flow<'a> {
             return self.sink(at, bits, false, "call", "Visitor input is passed to a function whose name is hidden");
         }
         let name = self.expression(open + 1, close);
-        self.called(at, name, &args);
+        self.called(at, name, &args, "call");
         if let Some(function) = self.function_given(open + 1, close) {
             self.run(at, &function, &args);
         }
@@ -1494,7 +1494,7 @@ impl<'a> Flow<'a> {
         let args = self.argument_taints(open);
         // Choosing one of an object's methods is common, and far less than any function.
         if !method || self.strict {
-            self.called(at, taint, &args);
+            self.called(at, taint, &args, if method { "method" } else { "call" });
         }
         if after != open {
             return; // one of a list
@@ -1600,7 +1600,7 @@ impl<'a> Flow<'a> {
             let method = args.get(n).is_some_and(|&(from, _)| self.symbol(from, "[") || self.word(from, "array"));
             if !method || self.strict {
                 let callback = taint(self, n);
-                self.called(i, callback, &[others]);
+                self.called(i, callback, &[others], if method { "method" } else { "call" });
             }
             if let Some(function) = args.get(n).and_then(|&(from, to)| self.function_given(from, to)) {
                 self.run(i, &function, &[others; 4]);
@@ -1643,7 +1643,7 @@ impl<'a> Flow<'a> {
                 let (from, to) = args.last().copied().unwrap_or_default();
                 let value = if name == b"filter_var" { taint(self, 0) } else { INPUT };
                 let callback = self.expression(from, to);
-                self.called(i, callback, &[value]);
+                self.called(i, callback, &[value], "call");
                 // ['options' => function]
                 let arrow = (from..to).rev().find(|&k| self.symbol(k, "=") && self.symbol(k + 1, ">"));
                 if let Some(at) = arrow {

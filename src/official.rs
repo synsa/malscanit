@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::platform;
 use crate::scanner::Match;
+use crate::severity::Sign;
 use crate::whitelist::{Md5, md5};
 
 /// Types that run as PHP, plus icons, which malware uses to hide PHP. Hosts and
@@ -44,7 +45,7 @@ impl Release {
             }
             None => return None,
         };
-        Some(Match { pattern: format!("[official:{kind}]").into(), comment: comment.into(), line: 0 })
+        Some(Match { pattern: format!("[official:{kind}]").into(), comment: comment.into(), line: 0, sign: Sign::Official })
     }
 }
 

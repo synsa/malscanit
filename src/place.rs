@@ -8,6 +8,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::php_structure::{Kind, Lexer, MAX_TOKENS, Token, find_suspicious};
+use crate::report::printable;
+use crate::severity::Sign;
 
 /// Folders for files that visitors or owners upload.
 const UPLOADS: &[&str] = &["uploads"];
@@ -20,6 +22,16 @@ const NOT_FOR_CODE: &[&str] = &[
     "sounds", "stylesheets", "svg", "temp", "thumbnails", "thumbs", "tmp", "upload", "userfiles", "video", "videos",
     "webfonts",
 ];
+
+/// Hidden folders that programmers' tools make, which can hold code.
+const TOOLS: &[&str] = &[
+    ".build", ".config", ".ddev", ".dep", ".devcontainer", ".docker", ".git", ".github", ".gitlab", ".husky", ".idea",
+    ".phan", ".phpstorm.meta.php", ".pnpm", ".psysh", ".svn", ".vscode", ".yarn",
+];
+
+/// A hidden folder with more PHP files than this, and little else, is likely a copy
+/// of a whole site or project.
+const MAX_HIDDEN: usize = 20;
 
 /// Pictures, fonts, sound, video and documents: nothing that can hold code.
 pub const MEDIA: &[&str] = &[
@@ -96,7 +108,16 @@ impl Folders {
             list.iter().find(|n| path.file_name() == Some(OsStr::new(n))).copied()
         };
         if let Some(name) = above().find_map(|a| named(a, UPLOADS)) {
-            return Place { uploads: true, why: format!("in a folder for uploaded files ({name})") };
+            return Place { unwanted: true, why: format!("in a folder for uploaded files ({name})") };
+        }
+        let hidden = above().find_map(|a| {
+            let name = a.file_name()?.to_str()?;
+            let all = self.counts.get(a)?.1;
+            let few = all.php <= MAX_HIDDEN || all.php <= all.assets + all.others;
+            (name.starts_with('.') && few && !TOOLS.contains(&name)).then_some(name)
+        });
+        if let Some(name) = hidden {
+            return Place { unwanted: true, why: format!("in a hidden folder ({})", printable(name.as_bytes())) };
         }
         // A folder that is mostly code is for code, whatever its name.
         let name = above().find_map(|a| {
@@ -104,26 +125,35 @@ impl Folders {
             named(a, NOT_FOR_CODE).filter(|_| all.php <= all.assets + all.others)
         });
         if let Some(name) = name {
-            return Place { uploads: false, why: format!("in a folder that is not meant for code ({name})") };
+            return Place { unwanted: false, why: format!("in a folder that is not meant for code ({name})") };
         }
         // The starting folder often holds one page and its pictures.
         let own = self.counts.get(folder).map(|c| c.0).unwrap_or_default();
         let lone = folder != self.root && own.php == 1 && own.assets >= 3;
         let why = if lone { "the only PHP file among pictures or styles" } else { "" };
-        Place { uploads: false, why: why.into() }
+        Place { unwanted: false, why: why.into() }
     }
 }
 
 /// What is known about the folder that a file is in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Place {
-    /// The folder is only for uploads, so code there is reported by itself.
-    uploads: bool,
+    /// Code hardly ever belongs here, so it is reported by itself.
+    unwanted: bool,
     /// Says why code is unexpected here; empty if it is not.
     why: String,
 }
 
 impl Place {
+    /// How much the place adds to a file's rating.
+    pub fn points(&self) -> usize {
+        match self.why() {
+            Some(_) if self.unwanted => 2,
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
     /// Why code is unexpected here, if it is.
     pub fn why(&self) -> Option<&str> {
         Some(&*self.why).filter(|why| !why.is_empty())
@@ -133,11 +163,11 @@ impl Place {
     pub fn check(&self, name: &[u8], php: &[u8]) -> Option<Found> {
         let why = self.why().filter(|_| has_extension(name, PHP))?;
         if let Some((offset, what)) = unusual(php) {
-            return Some(Found { kind: "code", detail: format!("{what}, {why}"), offset });
+            return Some(Found { kind: "code", sign: Sign::Medium, detail: format!("{what}, {why}"), offset });
         }
-        if self.uploads && does_something(php) {
-            let detail = format!("PHP code {why}. A few plugins do this, but it is how many break-ins start");
-            return Some(Found { kind: "uploads", detail, offset: 0 });
+        if self.unwanted && does_something(php) {
+            let detail = format!("PHP code {why}. Some software does this, but so do many break-ins");
+            return Some(Found { kind: "unwanted", sign: Sign::Place, detail, offset: 0 });
         }
         None
     }
@@ -146,6 +176,7 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub kind: &'static str,
+    pub sign: Sign,
     pub detail: String,
     pub offset: usize,
 }
@@ -230,13 +261,17 @@ mod tests {
         let pictures = &["a.jpg", "b.PNG", "c.gif", "x.php"][..];
         let code = &["a.php", "b.jpg", "x.php"][..];
         for (folder, names, php, want) in [
-            ("uploads/2024/05", code, "$x = file_get_contents('a');", Some("uploads")),
-            ("uploads", code, "include 'a.ico';", Some("uploads")),
+            ("uploads/2024/05", code, "$x = file_get_contents('a');", Some("unwanted")),
+            ("uploads", code, "include 'a.ico';", Some("unwanted")),
             ("uploads", code, "eval($x);", Some("code")),
             ("shop/images/new", pictures, "mail($a, $b, $c);", Some("code")),
             ("css", pictures, "echo `ls`;", Some("code")),
             ("team", pictures, "$f($x);", Some("code")),
+            (".fonts", code, "readfile('a');", Some("unwanted")),
+            ("a/.sess/b", code, "eval($x);", Some("code")),
             // Harmless, or nothing to go on.
+            (".github/scripts", code, "eval($x);", None),
+            (".cache", code, "return array('a' => 1);", None),
             ("uploads", code, "", None),
             ("uploads", code, "exit(0); ?> {\"a\": \"b(c)\"}", None),
             ("uploads", code, "return array('a' => 1);", None),

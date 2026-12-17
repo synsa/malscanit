@@ -139,9 +139,10 @@ pub fn find_high_entropy_string(text: &[u8], threshold: f64) -> Option<(f64, usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::severity::Sign;
 
     fn rules(patterns: &[&str]) -> Vec<Rule> {
-        patterns.iter().map(|p| Rule { pattern: p.as_bytes().to_vec(), comment: vec![] }).collect()
+        patterns.iter().map(|p| Rule { pattern: p.as_bytes().to_vec(), comment: vec![], sign: Sign::Medium }).collect()
     }
 
     fn found(set: &LiteralSet, text: &str) -> Vec<(String, usize)> {

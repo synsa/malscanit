@@ -3,6 +3,9 @@
 #
 # A description applies to the lines below it. Each is either a rule, copied exactly, or
 # "> " and the comment above a group of rules. A rule's own line wins over its group's.
+#
+# A note in brackets at the end, such as "(often harmless)", lowers the file's rating:
+# see Sign in src/severity.rs.
 
 # The text shell hidden by base64 encoding (a short match can be chance)
 > "shell" in base64
@@ -184,11 +187,13 @@ eVaL('?>
 # Decodes hidden text and runs it as code
 eval(base64_decode(
 eval\([a-z0-9_]+\(base64_decode\(
+> eval url decoded string
+> execute base64 code
+
+# Runs text as code
 eval(eval(
 ";eval(
 <?php eval
-> eval url decoded string
-> execute base64 code
 
 # The name base64_decode in quotes (sometimes harmless)
 "base64_decode"

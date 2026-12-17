@@ -9,6 +9,7 @@ pub mod platform;
 pub mod report;
 pub mod rules;
 pub mod scanner;
+pub mod severity;
 pub mod site;
 pub mod whitelist;
 

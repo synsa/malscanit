@@ -138,7 +138,7 @@ fn location_is_evidence() {
     assert!(lines[0].contains("images/wp/x.php [place:code] # Uses mail(), in a folder that is not"), "{text}");
     assert!(lines[1].contains("uploads/photo.jpg [place:disguised]"), "{text}");
     assert!(lines[2].contains("uploads/shell.php") && lines[2].ends_with("; in a folder for uploaded files (uploads)"));
-    assert!(lines[3].contains("uploads/2024/y.php [place:uploads]"), "{text}");
+    assert!(lines[3].contains("uploads/2024/y.php [place:unwanted]"), "{text}");
     assert_eq!(run(&[]).lines().filter(|l| !l.is_empty()).count(), 1);
 }
 
@@ -173,4 +173,28 @@ fn save() {
         assert_eq!(malscanit(dir.path(), &[bad, "good"]).status.code(), Some(2));
     }
     assert_eq!(names(), ["r.txt"]);
+}
+
+#[test]
+fn rates_files_and_shows_the_worst_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    write("a.php", "<?php $t = 1; eval('?>' . $t);");
+    write("b.php", "<?php @eval($t);");
+    write("c.php", "<?php\n@eval($_POST['x']); eval('?>' . $t);");
+    write("d.php", "<?php echo 1;");
+
+    let out = malscanit(dir.path(), &["--rate", "-k", "-c", "-L", "."]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    for (line, start, name) in [(0, "# HIGH # ", "c.php"), (1, "# MEDIUM # ", "b.php"), (2, "# LOW # ", "a.php")] {
+        assert!(lines[line].starts_with(start) && lines[line].contains(name), "{text}");
+    }
+    assert!(lines[0].contains("# Request data run as code") && lines[0].ends_with(" # 2"), "{text}");
+    assert!(lines[0].contains("; also: ") && lines[0].contains(" more sign"), "{text}");
+    assert!(text.contains("\nRated high: 1, medium: 1, low: 1\n"), "{text}");
+
+    let out = malscanit(dir.path(), &["--rate", "-k", "--json", "c.php"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(r#""severity":"high""#), "{text}");
 }

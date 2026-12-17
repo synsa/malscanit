@@ -7,6 +7,7 @@ use chrono::{Local, TimeZone};
 use serde::Serialize;
 
 use crate::scanner::{FileResult, Match, Outcome};
+use crate::severity::{self, Severity};
 use crate::whitelist::hex;
 
 #[derive(Debug, Clone, Default)]
@@ -23,6 +24,8 @@ pub struct Options {
     pub json: bool,
     /// Leave out the `{}` that php-malware-scanner puts around paths.
     pub plain_paths: bool,
+    /// One line for each file, with the reasons together.
+    pub one_line: bool,
     /// Custom format; `None` builds one from the flags above.
     pub format: Option<String>,
 }
@@ -76,14 +79,19 @@ pub fn render(result: &FileResult, options: &Options) -> String {
     };
     let path = printable(result.path.as_os_str().as_encoded_bytes());
     let (open, close) = if options.plain_paths { ("", "") } else { ("{", "}") };
-    let (md5, changed, matches) = match &result.outcome {
+    let (md5, changed, matches, severity) = match &result.outcome {
         Outcome::NotScanned(why) => {
             let state = if options.color { format!("\x1b[{color}m# ER\x1b[0m") } else { "# ER".into() };
             return format!("{state} # {open}{path}{close} (not scanned: {})\n", printable(why.as_bytes()));
         }
-        Outcome::Scanned { md5, changed, matches, .. } => (md5, *changed, matches),
+        Outcome::Scanned { md5, changed, matches, severity, .. } => (md5, *changed, matches, *severity),
     };
     let infected = !matches.is_empty();
+    let color = match severity {
+        Some(Severity::Medium) => YELLOW,
+        Some(Severity::Low) => CYAN,
+        _ => color,
+    };
     if !infected && state == "ER" {
         let state = if options.color { format!("\x1b[{color}m# ER\x1b[0m") } else { "# ER".into() };
         return format!("{state} # {open}{path}{close} (not fully scanned: a check hit a resource limit)\n");
@@ -120,7 +128,11 @@ pub fn render(result: &FileResult, options: &Options) -> String {
             }
             match chars.next() {
                 Some('S') if custom => out.push_str(state),
-                Some('S') => out.push_str(&paint(color, &format!("# {state}"))),
+                Some('S') => {
+                    let state = severity.map_or(state, Severity::name);
+                    out.push_str(&paint(color, &format!("# {state}")));
+                }
+                Some('R') => out.push_str(severity.map_or("", Severity::name)),
                 Some('T') => out.push_str(&paint(CYAN, &local_time(changed, "%H:%M %d-%m-%Y"))),
                 Some('M') if state == "OK" => out.push_str(&paint(CYAN, &" ".repeat(32))),
                 Some('M') => out.push_str(&paint(CYAN, &hex(md5))),
@@ -139,6 +151,10 @@ pub fn render(result: &FileResult, options: &Options) -> String {
         out.push('\n');
         out
     };
+    if infected && options.one_line {
+        let all = Match { comment: severity::summary(matches), ..matches[0].clone() };
+        return line(Some(&all));
+    }
     if infected { matches.iter().map(|m| line(Some(m))).collect() } else { line(None) }
 }
 
@@ -158,7 +174,14 @@ fn render_json(result: &FileResult) -> String {
     enum JsonOutcome<'a> {
         Ok { md5: String, changed: i64 },
         Incomplete { md5: String, changed: i64, incomplete_checks: usize },
-        Infected { md5: String, changed: i64, matches: Vec<JsonMatch<'a>>, incomplete_checks: usize },
+        Infected {
+            md5: String,
+            changed: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            severity: Option<Severity>,
+            matches: Vec<JsonMatch<'a>>,
+            incomplete_checks: usize,
+        },
         Whitelisted { md5: String, changed: i64 },
         NotScanned { error: &'a str },
     }
@@ -171,7 +194,7 @@ fn render_json(result: &FileResult) -> String {
 
     let outcome = match &result.outcome {
         Outcome::NotScanned(error) => JsonOutcome::NotScanned { error },
-        Outcome::Scanned { md5, changed, whitelisted, matches, incomplete_checks } => {
+        Outcome::Scanned { md5, changed, whitelisted, matches, severity, incomplete_checks } => {
             let (md5, changed, incomplete_checks) = (hex(md5), *changed, *incomplete_checks);
             if *whitelisted {
                 JsonOutcome::Whitelisted { md5, changed }
@@ -189,7 +212,7 @@ fn render_json(result: &FileResult) -> String {
                         line: (m.line > 0).then_some(m.line),
                     })
                     .collect();
-                JsonOutcome::Infected { md5, changed, matches, incomplete_checks }
+                JsonOutcome::Infected { md5, changed, severity: *severity, matches, incomplete_checks }
             }
         }
     };
@@ -200,6 +223,7 @@ fn render_json(result: &FileResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::severity::Sign;
 
     fn infected() -> FileResult {
         FileResult {
@@ -208,7 +232,8 @@ mod tests {
                 md5: [0xab; 16],
                 changed: 0,
                 whitelisted: false,
-                matches: vec![Match { pattern: b"x\xff".to_vec(), comment: b"# c".to_vec(), line: 2 }],
+                matches: vec![Match { pattern: b"x\xff".to_vec(), comment: b"# c".to_vec(), line: 2, sign: Sign::Weak }],
+                severity: None,
                 incomplete_checks: 0,
             },
         }
