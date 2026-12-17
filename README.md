@@ -45,14 +45,15 @@ api.wordpress.org. It reports core files that were changed, and code in `wp-admi
 knows, but can also report files left over from an old version. Other sites are unaffected.
 
 `--save` writes the results to a file instead of the screen, and `--save=name.txt` chooses
-the name. It replaces an earlier file of that name. Paths are shown as they are, without
+the name. `--save=/some/folder` saves there as `scan_results-<site>-<date>.txt`; the folder
+must exist. It replaces an earlier file of that name. Paths are shown as they are, without
 the `{}` that php-malware-scanner puts around them.
 
 Use `--each` for a folder that holds several sites, such as `/user/web`. Every folder
 directly inside is scanned as a site of its own, and then whatever else is there, such as
 loose files and hidden folders. The worst site comes first, each under a `# SITE #` line
-with its totals. With `--save`, each site's report goes in that site's folder and the screen
-shows one line for each. With `--json`, each object says its `site`. Links to folders are
+with its totals. With `--save`, each site's report goes in that site's folder, or with
+`--save=/some/folder` all of them go there, and the screen shows one line for each. With `--json`, each object says its `site`. Links to folders are
 not followed, and a warning names them.
 
 Do not use `--each` for a `public_html` that is a site itself with others inside it. Scan

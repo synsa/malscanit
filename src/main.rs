@@ -38,7 +38,8 @@ struct Args {
     /// Scan every folder directly inside PATH as a site of its own
     ///
     /// For a folder that holds several sites, such as /user/web. Shows the worst site
-    /// first. With --save, each report goes in its site's folder.
+    /// first. With --save, each report goes in its site's folder, or all of them in
+    /// DIR with --save=DIR.
     #[arg(long)]
     each: bool,
     /// Extension to scan (repeatable) [default: .php]
@@ -140,7 +141,8 @@ struct Args {
     /// Save the results in a file instead of showing them
     ///
     /// Without a name, saves to scan_results-<date>.txt in the current folder,
-    /// replacing an earlier one from the same day.
+    /// replacing an earlier one from the same day. If FILE is a folder, saves there
+    /// as scan_results-<site>-<date>.txt.
     #[arg(long, value_name = "FILE", num_args = 0..=1, require_equals = true, default_missing_value = "", help_heading = "Output")]
     save: Option<OsString>,
     /// Never use color
@@ -227,8 +229,10 @@ fn run(args: Args) -> Result<u8> {
     }
     let mut sites = Vec::new();
     if args.each {
-        if args.save.as_ref().is_some_and(|n| !n.is_empty() && Path::new(n).file_name() != Some(n)) {
-            return Err("with --each, --save=FILE must be a name without a folder".into());
+        if args.save.as_ref().is_some_and(|n| {
+            !n.is_empty() && !Path::new(n).is_dir() && Path::new(n).file_name() != Some(n)
+        }) {
+            return Err("with --each, --save=FILE must be a folder that exists, or a name without a folder".into());
         }
         for root in &roots {
             sites.extend(site::sites(root, args.follow_symlink).map_err(|e| format!("{}: {e}", shown(root)))?);
@@ -397,7 +401,7 @@ impl Job {
     fn run_one(&self, roots: &[PathBuf]) -> Result<u8> {
         let stats = match &self.save {
             Some(name) => {
-                let (stats, path) = self.save(&saved_name(name), roots, &HashSet::new(), &self.output)?;
+                let (stats, path) = self.save(&save_to(name, &roots[0], false), roots, &HashSet::new(), &self.output)?;
                 eprintln!("{}\nResults saved to {}", self.found(&stats), path.display());
                 stats
             }
@@ -418,6 +422,8 @@ impl Job {
         let mut done = Vec::new();
         let mut total = Stats::default();
         let mut failed = false;
+        let folder = self.save.as_deref().map(Path::new).filter(|f| f.is_dir());
+        let mut used = HashSet::new();
         for (i, Site { root, skip }) in sites.iter().enumerate() {
             let name = if skip.is_empty() { shown(root) } else { format!("{} (outside its sites)", shown(root)) };
             eprintln!("Scanning {} of {}: {name}", i + 1, sites.len());
@@ -425,6 +431,14 @@ impl Job {
             let roots = [root.clone()];
             let mut text = Vec::new();
             let result = match &self.save {
+                Some(file) if folder.is_some() => {
+                    // Two sites in different places can have the same name.
+                    let first = save_to(file, root, !skip.is_empty());
+                    let numbered = (2..).map(|n| first.with_extension(format!("{n}.txt")));
+                    let mut names = std::iter::once(first.clone()).chain(numbered);
+                    let path = names.find(|path| used.insert(path.clone())).expect("the numbers never end");
+                    self.save(&path, &roots, skip, &output).map(|(stats, _)| stats)
+                }
                 Some(file) => self.save(&root.join(saved_name(file)), &roots, skip, &output).map(|(stats, _)| stats),
                 None => self.report(&roots, skip, &output, &mut text),
             };
@@ -455,7 +469,9 @@ impl Job {
             }
         }
         out.flush()?;
-        if let Some(name) = &self.save {
+        if let Some(folder) = folder {
+            eprintln!("The reports were saved in {}", folder.display());
+        } else if let Some(name) = &self.save {
             eprintln!("Each report was saved in its site's folder as {}", saved_name(name).display());
         }
         eprint!("All sites: {}\n{}", self.found(&total), warnings(&total));
@@ -480,6 +496,19 @@ impl Job {
 
 fn shown(path: &Path) -> String {
     printable(path.as_os_str().as_encoded_bytes())
+}
+
+/// Where to save the report of `site` for `--save=name`. A report in a folder of the
+/// user's choice says which site it is about; `rest` is what is outside the sites there.
+fn save_to(name: &OsString, site: &Path, rest: bool) -> PathBuf {
+    if !Path::new(name).is_dir() {
+        return saved_name(name);
+    }
+    let mut file = OsString::from("scan_results-");
+    file.push(site.file_name().unwrap_or("site".as_ref()));
+    file.push(if rest { "-outside-sites-" } else { "-" });
+    file.push(chrono::Local::now().format("%Y%m%d.txt").to_string());
+    Path::new(name).join(file)
 }
 
 fn saved_name(name: &OsString) -> PathBuf {

@@ -169,9 +169,7 @@ fn save() {
     }
     assert_eq!(fs::read_to_string(dir.path().join("bad/precious")).unwrap(), "keep");
 
-    for bad in ["--save=good", "--save=none/r.txt"] {
-        assert_eq!(malscanit(dir.path(), &[bad, "good"]).status.code(), Some(2));
-    }
+    assert_eq!(malscanit(dir.path(), &["--save=none/r.txt", "good"]).status.code(), Some(2));
     assert_eq!(names(), ["r.txt"]);
 }
 
@@ -257,4 +255,28 @@ fn each_site_by_itself() {
         let (text, errors, _) = each(&[]);
         assert!(!text.contains("d.com") && errors.contains("d.com is a link"), "{text}{errors}");
     }
+}
+
+#[test]
+fn save_in_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["one/a.com", "one/b.com", "two/a.com", "reports"] {
+        fs::create_dir_all(dir.path().join(path)).unwrap();
+    }
+    fs::write(dir.path().join("one/a.com/x.php"), SHELL).unwrap();
+    fs::write(dir.path().join("one/loose.php"), "<?php echo 1;").unwrap();
+    let reports = || {
+        let names = fs::read_dir(dir.path().join("reports")).unwrap().map(|e| e.unwrap().file_name());
+        let mut names: Vec<_> = names.map(|n| n.into_string().unwrap()).collect();
+        names.sort();
+        // Without the date.
+        names.iter().map(|n| n.replace(|c: char| c.is_ascii_digit(), "")).collect::<Vec<_>>()
+    };
+    assert_eq!(malscanit(dir.path(), &["--save=reports", "one/a.com"]).status.code(), Some(1));
+    assert_eq!(reports(), ["scan_results-a.com-.txt"]);
+    let out = malscanit(dir.path(), &["--each", "--save=reports", "one", "two"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let want = ["a.com-..txt", "a.com-.txt", "b.com-.txt", "one-outside-sites-.txt"];
+    assert_eq!(reports(), want.map(|n| format!("scan_results-{n}")));
+    assert_eq!(fs::read_dir(dir.path().join("one/a.com")).unwrap().count(), 1);
 }
