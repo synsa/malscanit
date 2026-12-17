@@ -141,3 +141,36 @@ fn location_is_evidence() {
     assert!(lines[3].contains("uploads/2024/y.php [place:uploads]"), "{text}");
     assert_eq!(run(&[]).lines().filter(|l| !l.is_empty()).count(), 1);
 }
+
+#[test]
+fn save() {
+    let dir = site();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.retain(|n| n != "good" && n != "bad");
+        names.into_iter().map(|n| n.into_string().unwrap()).collect::<Vec<_>>()
+    };
+    let out = malscanit(dir.path(), &["-k", "--save", "bad"]);
+    assert_eq!((out.status.code(), &out.stdout[..]), (Some(1), &b""[..]), "{out:?}");
+    let [name] = &names()[..] else { panic!("{:?}", names()) };
+    assert!(name.starts_with("scan_results-20") && name.ends_with(".txt"), "{name}");
+    let text = fs::read_to_string(dir.path().join(name)).unwrap();
+    assert!(text.starts_with("# ER # {") && text.contains("Total malware identified: 1\n"), "{text}");
+    fs::remove_file(dir.path().join(name)).unwrap();
+
+    // A link is replaced, not followed.
+    fs::write(dir.path().join("bad/precious"), "keep").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("bad/precious", dir.path().join("r.txt")).unwrap();
+    for _ in 0..2 {
+        malscanit(dir.path(), &["--save=r.txt", "good"]);
+        assert_eq!(names(), ["r.txt"]);
+        assert!(fs::symlink_metadata(dir.path().join("r.txt")).unwrap().is_file());
+    }
+    assert_eq!(fs::read_to_string(dir.path().join("bad/precious")).unwrap(), "keep");
+
+    for bad in ["--save=good", "--save=none/r.txt"] {
+        assert_eq!(malscanit(dir.path(), &[bad, "good"]).status.code(), Some(2));
+    }
+    assert_eq!(names(), ["r.txt"]);
+}

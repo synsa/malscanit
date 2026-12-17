@@ -21,6 +21,8 @@ pub struct Options {
     pub hide_whitelist: bool,
     pub color: bool,
     pub json: bool,
+    /// Leave out the `{}` that php-malware-scanner puts around paths.
+    pub plain_paths: bool,
     /// Custom format; `None` builds one from the flags above.
     pub format: Option<String>,
 }
@@ -73,17 +75,18 @@ pub fn render(result: &FileResult, options: &Options) -> String {
         if options.color && !custom { format!("\x1b[{color}m{s}\x1b[0m") } else { s.to_string() }
     };
     let path = printable(result.path.as_os_str().as_encoded_bytes());
+    let (open, close) = if options.plain_paths { ("", "") } else { ("{", "}") };
     let (md5, changed, matches) = match &result.outcome {
         Outcome::NotScanned(why) => {
             let state = if options.color { format!("\x1b[{color}m# ER\x1b[0m") } else { "# ER".into() };
-            return format!("{state} # {{{path}}} (not scanned: {})\n", printable(why.as_bytes()));
+            return format!("{state} # {open}{path}{close} (not scanned: {})\n", printable(why.as_bytes()));
         }
         Outcome::Scanned { md5, changed, matches, .. } => (md5, *changed, matches),
     };
     let infected = !matches.is_empty();
     if !infected && state == "ER" {
         let state = if options.color { format!("\x1b[{color}m# ER\x1b[0m") } else { "# ER".into() };
-        return format!("{state} # {{{path}}} (not fully scanned: a check hit a resource limit)\n");
+        return format!("{state} # {open}{path}{close} (not fully scanned: a check hit a resource limit)\n");
     }
 
     let format = options.format.clone().unwrap_or_else(|| {
@@ -91,7 +94,7 @@ pub fn render(result: &FileResult, options: &Options) -> String {
         for (on, part) in [
             (options.time, "%T "),
             (options.checksum, "%M "),
-            (true, "# {%F}"), // '#' keeps a line pasted into a shell from running
+            (true, if options.plain_paths { "# %F" } else { "# {%F}" }), // '#' keeps a line pasted into a shell from running
             (infected && options.pattern, " %P"),
             (infected && options.comment, " %C"),
             (infected && options.line_number, " # %L"),
@@ -215,6 +218,8 @@ mod tests {
     fn text() {
         let mut o = Options { pattern: true, line_number: true, ..Default::default() };
         assert_eq!(render(&infected(), &o), "# ER # {b\\x0a\\x1b[2J} #x\\xff # 2\n");
+        o.plain_paths = true;
+        assert_eq!(render(&infected(), &o), "# ER # b\\x0a\\x1b[2J #x\\xff # 2\n");
         o.format = Some("%S|%F|%L|%%|%z|%".into());
         assert_eq!(render(&infected(), &o), "ER|b\\x0a\\x1b[2J|2|%%|%z|%\n");
         o.hide_err = true;

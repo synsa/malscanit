@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fs::{self, File};
 use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -125,6 +126,12 @@ struct Args {
     /// One JSON object per file; statistics go to stderr
     #[arg(long, help_heading = "Output")]
     json: bool,
+    /// Save the results in a file instead of showing them
+    ///
+    /// Without a name, saves to scan_results-<date>.txt in the current folder,
+    /// replacing an earlier one from the same day.
+    #[arg(long, value_name = "FILE", num_args = 0..=1, require_equals = true, default_missing_value = "", help_heading = "Output")]
+    save: Option<OsString>,
     /// Never use color
     #[arg(short, long, help_heading = "Output")]
     no_color: bool,
@@ -160,6 +167,43 @@ fn expand(arg: &OsString) -> Result<Vec<PathBuf>> {
     found.iter().map(|p| platform::full_path(p).map_err(|e| format!("{}: {e}", p.display()).into())).collect()
 }
 
+/// A file that takes its final name once it is complete. It replaces whatever has that
+/// name, so a link left in a customer's folder cannot make us overwrite another file.
+struct Saved {
+    path: PathBuf,
+    temporary: PathBuf,
+}
+
+impl Saved {
+    fn create(name: &OsString) -> Result<(Self, File)> {
+        let mut path = PathBuf::from(name);
+        if path.as_os_str().is_empty() {
+            path = format!("scan_results-{}.txt", chrono::Local::now().format("%Y%m%d")).into();
+        }
+        let describe = |e: io::Error| format!("cannot save to {}: {e}", path.display());
+        if path.is_dir() {
+            return Err(format!("cannot save to {}: it is a folder", path.display()).into());
+        }
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(format!(".{}.tmp", std::process::id()));
+        // Fails if the name is taken, even by a link.
+        let file = File::options().write(true).create_new(true).open(&temporary).map_err(describe)?;
+        Ok((Self { path, temporary: temporary.into() }, file))
+    }
+
+    fn finish(self) -> Result<()> {
+        fs::rename(&self.temporary, &self.path).map_err(|e| format!("cannot save to {}: {e}", self.path.display()))?;
+        eprintln!("Results saved to {}", self.path.display());
+        Ok(())
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temporary); // already gone if it was renamed
+    }
+}
+
 fn run(args: Args) -> Result<u8> {
     let mut roots = Vec::new();
     for arg in args.directory.iter().chain(&args.paths) {
@@ -170,7 +214,7 @@ fn run(args: Args) -> Result<u8> {
     let mut whitelist = Whitelist::default();
     whitelist.add_lines(&rules::WHITELIST.read(rules_dir)?);
     for file in &args.custom_whitelist {
-        whitelist.add_lines(&std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?);
+        whitelist.add_lines(&fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?);
     }
     if let Some(version) = &args.wordpress_version {
         whitelist.add_hashes(whitelist::wordpress_files(version, "en_US")?.into_values());
@@ -208,7 +252,7 @@ fn run(args: Args) -> Result<u8> {
         max_bytes: args.max_size << 20,
         jobs: args.jobs.map_or(defaults.jobs, usize::from),
     };
-    let terminal = io::stdout().is_terminal();
+    let terminal = args.save.is_none() && io::stdout().is_terminal();
     let output = report::Options {
         checksum: args.checksum || args.all_output,
         comment: args.comment || args.all_output || args.site,
@@ -220,13 +264,18 @@ fn run(args: Args) -> Result<u8> {
         hide_whitelist: args.hide_whitelist || args.site,
         color: terminal && !args.no_color && platform::has_color(),
         json: args.json,
+        plain_paths: args.site,
         format: args.output_format,
     };
 
     let scanner = Scanner::new(options, whitelist)?.with_releases(releases);
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let (started, clock) = (now(), Instant::now());
-    let mut out = BufWriter::new(io::stdout().lock());
+    let (saved, file) = args.save.as_ref().map(Saved::create).transpose()?.unzip();
+    let mut out: BufWriter<Box<dyn Write>> = BufWriter::new(match file {
+        Some(file) => Box::new(file),
+        None => Box::new(io::stdout().lock()),
+    });
     let stats = scanner.run(&roots, |result| {
         out.write_all(render(&result, &output).as_bytes())?;
         if terminal {
@@ -254,12 +303,24 @@ fn run(args: Args) -> Result<u8> {
         }
         if args.json { eprint!("{text}") } else { out.write_all(text.as_bytes())? }
     }
-    out.flush()?;
+    let mut warnings = String::new();
     if stats.not_scanned > 0 {
-        eprintln!("Warning: {} paths were not scanned", stats.not_scanned);
+        warnings += &format!("Warning: {} paths were not scanned\n", stats.not_scanned);
     }
     if stats.incomplete_checks > 0 {
-        eprintln!("Warning: {} checks hit a resource limit and are incomplete", stats.incomplete_checks);
+        warnings += &format!("Warning: {} checks hit a resource limit and are incomplete\n", stats.incomplete_checks);
+    }
+    eprint!("{warnings}");
+    if saved.is_some() && !args.json {
+        out.write_all(warnings.as_bytes())?;
+    }
+    out.flush()?;
+    drop(out); // Windows cannot rename an open file
+    if let Some(saved) = saved {
+        if !args.json {
+            eprintln!("{} of {} files need a look", stats.infected, stats.files);
+        }
+        saved.finish()?;
     }
     Ok(match stats {
         s if s.infected > 0 => INFECTED,

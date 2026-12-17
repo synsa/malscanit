@@ -11,6 +11,7 @@ Rust because it reads files that attackers may have written.
 malscanit --site /path/to/site            # full check of a customer's website
 malscanit --site --strict /path/to/site   # when you already suspect it is infected
 malscanit --site --json /path/to/site     # the same, one JSON object per file
+malscanit --site --save /path/to/site     # save to scan_results-<date>.txt in this folder
 ```
 
 `--site` scans every file type that can run or affect PHP, skips files known to be good
@@ -40,6 +41,10 @@ If the site contains WordPress, `--site` also compares it with the official file
 api.wordpress.org. It reports core files that were changed, and code in `wp-admin` or
 `wp-includes` that is not part of WordPress. This can find malware that no signature
 knows, but can also report files left over from an old version. Other sites are unaffected.
+
+`--save` writes the results to a file instead of the screen, and `--save=name.txt` chooses
+the name. It replaces an earlier file of that name. Paths are shown as they are, without
+the `{}` that php-malware-scanner puts around them.
 
 Without `--site`, only `.php` files are scanned and every file is listed, as in
 php-malware-scanner:
