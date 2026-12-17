@@ -68,6 +68,9 @@ impl Sign {
     }
 }
 
+/// This many different signs are hardly ever chance, however weak each one is.
+const MANY: usize = 4;
+
 /// Puts the strongest findings first, and rates the file. Repeated ones count once.
 /// Returns `None` if nothing was found.
 pub fn rate(matches: &mut [Match], place: &Place) -> Option<Severity> {
@@ -77,11 +80,19 @@ pub fn rate(matches: &mut [Match], place: &Place) -> Option<Severity> {
     let best = *different.first()?;
     let count = |sign| different.iter().filter(|&&s| s == sign).count();
 
+    // One long piece of encoded data can match many rules by chance, so those count once.
+    let by_chance = |m: &&Match| m.comment.ends_with(b"chance)");
+    let comments = matches.iter().filter(|m| m.sign != Sign::Place);
+    let (chance, others): (Vec<_>, Vec<_>) = comments.partition(by_chance);
+    let others: std::collections::HashSet<_> = others.iter().map(|m| &m.comment).collect();
+    let many = others.len() + usize::from(!chance.is_empty()) >= MANY;
+
     let code = match (count(Sign::Strong), count(Sign::Medium), count(Sign::Weak)) {
         (1.., ..) => 4,
+        _ if many => 4,
         (0, 1, 0) => 2,
         (0, 1.., _) => 3,
-        (0, 0, weak) => [0, 1, 2, 2, 3][weak.min(4)],
+        (0, 0, weak) => [0, 1, 2, 2, 3][weak.min(4)], // four or more only by chance
     };
     let official = if count(Sign::Official) > 0 { 3 } else { 0 };
     let severity = match code + official + place.points() {
@@ -138,7 +149,9 @@ mod tests {
             (&[][..], None),
             (&[Weak], Some(Low)),
             (&[Weak, Weak], UNSURE),
-            (&[Weak; 9], UNSURE),
+            (&[Weak; 3], UNSURE),
+            (&[Weak; 4], Some(High)),
+            (&[Sign::Medium, Weak, Weak, Weak], Some(High)),
             (&[Sign::Medium], UNSURE),
             (&[Sign::Medium, Sign::Medium, Weak], UNSURE),
             (&[Strong], Some(High)),
@@ -147,6 +160,18 @@ mod tests {
         ] {
             assert_eq!(rated(signs), want, "{signs:?}");
         }
+    }
+
+    #[test]
+    fn chance_counts_once() {
+        let found = |i: usize| Match {
+            pattern: vec![],
+            comment: format!("# Text {i} hidden (a short match can be chance)").into(),
+            line: 1,
+            sign: Sign::Weak,
+        };
+        let mut matches: Vec<_> = (0..9).map(found).collect();
+        assert_eq!(rate(&mut matches, &Place::default()), Some(Severity::Medium));
     }
 
     #[test]

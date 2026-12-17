@@ -23,9 +23,9 @@ const NOT_FOR_CODE: &[&str] = &[
     "webfonts",
 ];
 
-/// Hidden folders that programmers' tools make, which can hold code.
+/// Hidden folders that programmers and their tools make, which can hold code.
 const TOOLS: &[&str] = &[
-    ".build", ".config", ".ddev", ".dep", ".devcontainer", ".docker", ".git", ".github", ".gitlab", ".husky", ".idea",
+    ".build", ".config", ".ddev", ".dep", ".devcontainer", ".docker", ".git", ".github", ".gitlab", ".helpers", ".husky", ".idea",
     ".phan", ".phpstorm.meta.php", ".pnpm", ".psysh", ".svn", ".vscode", ".yarn",
 ];
 
@@ -38,6 +38,10 @@ pub const MEDIA: &[&str] = &[
     ".avif", ".bmp", ".eot", ".gif", ".jpeg", ".jpg", ".mp3", ".mp4", ".otf", ".pdf", ".png", ".svg", ".tif", ".tiff",
     ".ttf", ".webm", ".webp", ".woff", ".woff2",
 ];
+
+/// Styles and scripts for the browser. Old sites do make them with PHP, so only
+/// what that PHP does counts.
+pub const STYLES: &[&str] = &[".css", ".js"];
 
 const ASSETS: &[&str] = &[".css", ".js", ".less", ".map", ".scss"];
 
@@ -164,6 +168,11 @@ impl Place {
 
     /// Finds something to report about the file called `name` because of where it is.
     pub fn check(&self, name: &[u8], php: &[u8]) -> Option<Found> {
+        if has_extension(name, STYLES) {
+            let (offset, what) = unusual(php)?;
+            let detail = format!("{what}, in a file that should only hold styles or scripts for the browser");
+            return Some(Found { kind: "code", sign: Sign::Medium, detail, offset });
+        }
         let why = self.why().filter(|_| has_extension(name, PHP))?;
         if let Some((offset, what)) = unusual(php) {
             return Some(Found { kind: "code", sign: Sign::Medium, detail: format!("{what}, {why}"), offset });
@@ -248,6 +257,27 @@ pub fn code_in_media(content: &[u8]) -> Option<usize> {
     content.windows(6).position(|w| w[..5].eq_ignore_ascii_case(b"<?php") && w[5].is_ascii_whitespace())
 }
 
+fn starts_with(content: &[u8], text: &[u8]) -> bool {
+    content.get(..text.len()).is_some_and(|start| start.eq_ignore_ascii_case(text))
+}
+
+fn without_space(content: &[u8]) -> &[u8] {
+    content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content).trim_ascii_start()
+}
+
+/// Whether a file starts as PHP does. Scripts that show code mention `<?php` too, but later.
+pub fn is_php(content: &[u8]) -> bool {
+    let content = without_space(content);
+    starts_with(content, b"<?") && !starts_with(content, b"<?xml")
+}
+
+/// Whether a file starts as Apache's settings do. Break-ins keep copies of theirs
+/// under other names, to put them back when someone deletes them.
+pub fn is_server_config(content: &[u8]) -> bool {
+    let content = without_space(content);
+    [&b"<IfModule"[..], b"<FilesMatch", b"RewriteEngine"].iter().any(|s| starts_with(content, s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +332,13 @@ mod tests {
         assert!(folders.place(&root.join("img/wp")).why().is_some());
         assert_eq!(folders.place(&root.join("tmp/copy/src")).why(), None);
         assert_eq!(folders.place(root).why(), None);
+    }
+
+    #[test]
+    fn knows_files_by_their_start() {
+        assert!(is_php(b"\xef\xbb\xbf\n<?php echo 1;") && is_php(b"<? $a;"));
+        assert!(!is_php(b"<?xml version='1.0'?>") && !is_php(b"var a = '<?php';") && !is_php(b""));
+        assert!(is_server_config(b" <ifmodule mod_rewrite.c>") && !is_server_config(b"a { b: c }"));
     }
 
     #[test]

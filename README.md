@@ -36,6 +36,9 @@ results start with `[place:`:
   nor are folders that hold mostly code, whatever their name.
 - PHP code hidden in a picture, font, sound, video or PDF. Only the first and last 64 KB of
   each are read.
+- `.css` and `.js` files that start with PHP code, if it does something unusual, and web
+  server settings (`.htaccess`) disguised as a picture, stylesheet or script. PHP further
+  down in a `.css` or `.js` file is not looked for.
 
 When another check finds something in such a place, the reason says where the file is.
 

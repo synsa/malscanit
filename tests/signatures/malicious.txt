@@ -101,6 +101,12 @@ Short samples of known techniques, one per '=== name'. None is a working shell.
 <?php ${"\x47\x4cO\x42\x41\x4c\x53"}['a']=1;
 === hexname
 <?php $f="\x62\x61\x73\x65\x36\x34";
+=== htaccess_chosen
+<FilesMatch ".*\.(py|exe|phtml|php|PHP|Php|PHp|pHp|pHP|phP|PhP|php5|suspected)$">
+Order Allow,Deny
+Deny from all
+</FilesMatch>
+<FilesMatch "^(abc.php)$">
 === htaccess_handler
 AddType application/x-httpd-php .jpg .png
 === htaccess_prepend

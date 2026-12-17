@@ -142,6 +142,35 @@ fn location_is_evidence() {
     assert_eq!(run(&[]).lines().filter(|l| !l.is_empty()).count(), 1);
 }
 
+/// A break-in that keeps spare copies of its files under harmless names.
+#[test]
+fn finds_spare_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    let settings = "<IfModule mod_rewrite.c>\nRewriteEngine On\n</IfModule>\n";
+    let chosen = "<FilesMatch '.(py|php|PHP|Php|PHp)$'>\nDeny from all\n</FilesMatch>\n";
+    write(".htaccess", &format!("{settings}{chosen}"));
+    write("a.min.css", &format!("{settings}{chosen}"));
+    write("b.png", settings);
+    write("c.min.js", "<?php move_uploaded_file($a, $b);");
+    // Harmless.
+    write("d.css", "<?php header('Content-Type: text/css'); ?> a { color: red }");
+    write("e.js", "var a = '<?php eval($x);';");
+    write("f.js", "<!-- hides this from old browsers\nvar a = 1;");
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    write("sub/.htaccess", settings);
+
+    let out = malscanit(dir.path(), &["--site", "--disable-stats", "."]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let found = |name: &str, rating: &str| text.lines().any(|l| l.starts_with(rating) && l.contains(name));
+    assert_eq!(text.lines().filter(|l| !l.is_empty()).count(), 4, "{text}");
+    for (name, rating) in
+        [(".htaccess", "# HIGH"), ("a.min.css", "# HIGH"), ("b.png", "# HIGH"), ("c.min.js", "# MEDIUM")]
+    {
+        assert!(found(name, rating), "{name}: {text}");
+    }
+}
+
 #[test]
 fn save() {
     let dir = site();

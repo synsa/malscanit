@@ -141,6 +141,9 @@ auto_(?:pre|ap)pend_file\s*[=\s]\s*['\"]?[^\s'\"]*(?:/\.[\w.-]+|\.(?:ico|jpe?g|p
 # Server config: runs images or text as PHP
 (?:AddType|AddHandler)\s+\S*php\S*[^\n]*\.(?:jpe?g|png|gif|ico|txt|css|js)\b
 
+# Server config: blocks other PHP files so that only chosen ones run, as break-ins do to protect their own
+<FilesMatch\s[^\n>]*\bphp\|PHP\|Php\|PHp
+
 # Server config: redirects search visitors to another site
 RewriteCond\s+%\{HTTP_(?:REFERER|USER_AGENT)\}[^\n]*(?:google|yahoo|bing)[^\n]*\n(?:\s*RewriteCond[^\n]*\n)*\s*RewriteRule\s+\S+\s+[\"']?https?://
 

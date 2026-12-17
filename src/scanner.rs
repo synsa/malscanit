@@ -124,6 +124,14 @@ fn disguised() -> Match {
     }
 }
 
+/// What a picture, stylesheet or other harmless kind of file really is, if not that.
+fn really(content: &[u8]) -> Option<Match> {
+    place::is_server_config(content).then(|| Match {
+        comment: b"# Web server settings (.htaccess) disguised as another kind of file".to_vec(),
+        ..disguised()
+    })
+}
+
 impl Stats {
     pub fn add(&mut self, more: &Self) {
         self.directories += more.directories;
@@ -331,7 +339,7 @@ impl Scanner {
             file.seek(SeekFrom::Start(meta.len().saturating_sub(size).max(size)))?;
             file.take(size).read_to_end(&mut content)?;
         }
-        let found = place::code_in_media(&content).map(|_| disguised());
+        let found = place::code_in_media(&content).map(|_| disguised()).or_else(|| really(&content));
         Ok(Outcome::Scanned {
             md5: md5(&content),
             changed: platform::changed(&meta),
@@ -342,6 +350,29 @@ impl Scanner {
         })
     }
 
+    /// Only looks at how a stylesheet or script for the browser starts. Returns `None`
+    /// if that shows it to be something else, which needs a full scan.
+    fn scan_style(&self, path: &Path) -> io::Result<Option<Outcome>> {
+        let file = platform::open(path, self.options.follow_symlinks)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        let mut start = Vec::new();
+        file.take(512).read_to_end(&mut start)?;
+        if place::is_php(&start) || place::is_server_config(&start) {
+            return Ok(None);
+        }
+        Ok(Some(Outcome::Scanned {
+            md5: md5(&start),
+            changed: platform::changed(&meta),
+            whitelisted: false,
+            severity: None,
+            matches: vec![],
+            incomplete_checks: 0,
+        }))
+    }
+
     pub fn scan_file(&self, path: &Path) -> Outcome {
         self.scan_file_in(path, &Place::default())
     }
@@ -350,6 +381,13 @@ impl Scanner {
         let name = path.file_name().unwrap_or_default().as_encoded_bytes();
         if self.is_media(name) && !self.is_wanted(name) {
             return self.scan_media(path).unwrap_or_else(|e| Outcome::NotScanned(e.to_string()));
+        }
+        if self.is_style(name) && !self.is_wanted(name) {
+            match self.scan_style(path) {
+                Ok(None) => {}
+                Ok(Some(outcome)) => return outcome,
+                Err(e) => return Outcome::NotScanned(e.to_string()),
+            }
         }
         let read = || -> io::Result<(Vec<u8>, i64)> {
             let max = self.options.max_bytes;
@@ -407,6 +445,9 @@ impl Scanner {
         if name.to_ascii_lowercase().ends_with(b".ico") {
             matches.extend(place::code_in_media(content).map(|_| disguised()));
         }
+        if place::has_extension(name, place::STYLES) {
+            matches.extend(really(content));
+        }
         if let Some(found) = place.check(name, content).filter(|f| f.sign != Sign::Place || matches.is_empty()) {
             matches.push(Match {
                 pattern: format!("[place:{}]", found.kind).into(),
@@ -419,6 +460,10 @@ impl Scanner {
 
     fn is_media(&self, name: &[u8]) -> bool {
         self.options.location && place::has_extension(name, place::MEDIA)
+    }
+
+    fn is_style(&self, name: &[u8]) -> bool {
+        self.options.location && place::has_extension(name, place::STYLES)
     }
 
     fn is_ignored(&self, path: &Path) -> bool {
@@ -488,7 +533,8 @@ impl Scanner {
                         Ok(t) if t.is_dir() => subdirs.push(path),
                         Ok(t) if t.is_file() => {
                             let name = entry.file_name();
-                            if self.is_wanted(name.as_encoded_bytes()) || self.is_media(name.as_encoded_bytes()) {
+                            let n = name.as_encoded_bytes();
+                            if self.is_wanted(n) || self.is_media(n) || self.is_style(n) {
                                 found.push((path, folder));
                             }
                             here.push(name);
