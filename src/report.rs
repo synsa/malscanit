@@ -26,6 +26,8 @@ pub struct Options {
     pub plain_paths: bool,
     /// One line for each file, with the reasons together.
     pub one_line: bool,
+    /// The site these files belong to, for JSON.
+    pub site: Option<String>,
     /// Custom format; `None` builds one from the flags above.
     pub format: Option<String>,
 }
@@ -70,7 +72,7 @@ pub fn render(result: &FileResult, options: &Options) -> String {
         return String::new();
     }
     if options.json {
-        return render_json(result);
+        return render_json(result, options.site.as_deref());
     }
 
     let custom = options.format.is_some();
@@ -162,7 +164,7 @@ pub fn local_time(seconds: i64, format: &str) -> String {
     Local.timestamp_opt(seconds, 0).single().map_or_else(|| "?".into(), |t| t.format(format).to_string())
 }
 
-fn render_json(result: &FileResult) -> String {
+fn render_json(result: &FileResult, site: Option<&str>) -> String {
     #[derive(Serialize)]
     struct JsonMatch<'a> {
         pattern: Cow<'a, str>,
@@ -187,6 +189,8 @@ fn render_json(result: &FileResult) -> String {
     }
     #[derive(Serialize)]
     struct JsonFile<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        site: Option<&'a str>,
         path: Cow<'a, str>,
         #[serde(flatten)]
         outcome: JsonOutcome<'a>,
@@ -216,7 +220,7 @@ fn render_json(result: &FileResult) -> String {
             }
         }
     };
-    let file = JsonFile { path: String::from_utf8_lossy(result.path.as_os_str().as_encoded_bytes()), outcome };
+    let file = JsonFile { site, path: String::from_utf8_lossy(result.path.as_os_str().as_encoded_bytes()), outcome };
     serde_json::to_string(&file).expect("plain data always serializes") + "\n"
 }
 

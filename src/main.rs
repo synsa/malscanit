@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, IsTerminal, Write};
@@ -8,7 +9,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use clap::{CommandFactory, Parser};
 
 use malscanit::report::{self, local_time, printable, render};
-use malscanit::scanner::{self, Outcome, Scanner};
+use malscanit::scanner::{self, Outcome, Scanner, Stats};
+use malscanit::site::Site;
 use malscanit::whitelist::{self, Whitelist};
 use malscanit::{Result, platform, rules, site};
 
@@ -33,6 +35,12 @@ struct Args {
     /// the official files. Carries on if a download fails.
     #[arg(long)]
     site: bool,
+    /// Scan every folder directly inside PATH as a site of its own
+    ///
+    /// For a folder that holds several sites, such as /user/web. Shows the worst site
+    /// first. With --save, each report goes in its site's folder.
+    #[arg(long)]
+    each: bool,
     /// Extension to scan (repeatable) [default: .php]
     #[arg(short, long, value_name = "EXT")]
     extension: Vec<String>,
@@ -178,26 +186,21 @@ struct Saved {
 }
 
 impl Saved {
-    fn create(name: &OsString) -> Result<(Self, File)> {
-        let mut path = PathBuf::from(name);
-        if path.as_os_str().is_empty() {
-            path = format!("scan_results-{}.txt", chrono::Local::now().format("%Y%m%d")).into();
-        }
+    fn create(path: &Path) -> Result<(Self, File)> {
         let describe = |e: io::Error| format!("cannot save to {}: {e}", path.display());
         if path.is_dir() {
             return Err(format!("cannot save to {}: it is a folder", path.display()).into());
         }
-        let mut temporary = path.clone().into_os_string();
+        let mut temporary = path.as_os_str().to_owned();
         temporary.push(format!(".{}.tmp", std::process::id()));
         // Fails if the name is taken, even by a link.
         let file = File::options().write(true).create_new(true).open(&temporary).map_err(describe)?;
-        Ok((Self { path, temporary: temporary.into() }, file))
+        Ok((Self { path: path.into(), temporary: temporary.into() }, file))
     }
 
-    fn finish(self) -> Result<()> {
+    fn finish(self) -> Result<PathBuf> {
         fs::rename(&self.temporary, &self.path).map_err(|e| format!("cannot save to {}: {e}", self.path.display()))?;
-        eprintln!("Results saved to {}", self.path.display());
-        Ok(())
+        Ok(self.path.clone())
     }
 }
 
@@ -221,6 +224,16 @@ fn run(args: Args) -> Result<u8> {
     }
     if let Some(version) = &args.wordpress_version {
         whitelist.add_hashes(whitelist::wordpress_files(version, "en_US")?.into_values());
+    }
+    let mut sites = Vec::new();
+    if args.each {
+        if args.save.as_ref().is_some_and(|n| !n.is_empty() && Path::new(n).file_name() != Some(n)) {
+            return Err("with --each, --save=FILE must be a name without a folder".into());
+        }
+        for root in &roots {
+            sites.extend(site::sites(root, args.follow_symlink).map_err(|e| format!("{}: {e}", shown(root)))?);
+        }
+        roots = sites.iter().filter(|s| s.skip.is_empty()).map(|s| s.root.clone()).collect();
     }
     let releases = if args.site { site::releases(&roots) } else { vec![] };
     if args.combined_whitelist || args.site {
@@ -271,90 +284,228 @@ fn run(args: Args) -> Result<u8> {
         json: args.json,
         plain_paths: args.site,
         one_line: rate && !args.no_stop,
+        site: None,
         format: args.output_format,
     };
 
-    let scanner = Scanner::new(options, whitelist)?.with_releases(releases);
-    let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let (started, clock) = (now(), Instant::now());
-    let (saved, file) = args.save.as_ref().map(Saved::create).transpose()?.unzip();
-    let mut out: BufWriter<Box<dyn Write>> = BufWriter::new(match file {
-        Some(file) => Box::new(file),
-        None => Box::new(io::stdout().lock()),
-    });
-    let mut rated = Vec::new();
-    let stats = scanner.run(&roots, |result| {
-        let text = render(&result, &output);
-        if rate && !args.json {
-            // The worst first, and files that could not be read last.
-            let severity = match &result.outcome {
-                Outcome::Scanned { severity, .. } => *severity,
-                Outcome::NotScanned(_) => None,
-            };
-            if !text.is_empty() {
-                rated.push((severity, text));
-            }
-            return Ok(());
-        }
-        out.write_all(text.as_bytes())?;
-        if terminal {
-            out.flush()?;
-        }
-        Ok(())
-    })?;
-    rated.sort_by_key(|(severity, _)| std::cmp::Reverse(*severity)); // equal ones stay in order
-    for (_, text) in rated {
-        out.write_all(text.as_bytes())?;
-    }
-    let [high, medium, low] = stats.rated;
+    let job = Job {
+        scanner: Scanner::new(options, whitelist)?.with_releases(releases),
+        output,
+        rate,
+        terminal,
+        stats: !args.disable_stats,
+        save: args.save,
+    };
+    if args.each { job.run_each(sites) } else { job.run_one(&roots) }
+}
 
-    if !args.disable_stats {
-        let stamp = |t| local_time(t, "%Y-%m-%d %H:%M:%S");
-        let bases: Vec<_> = roots.iter().map(|p| printable(p.as_os_str().as_encoded_bytes())).collect();
-        let mut text = format!(
-            "Start time: {}\nEnd time: {}\nTotal execution time: {:.2}s\nBase directory: {}\n\
-             Total directories scanned: {}\nTotal files scanned: {}\nTotal malware identified: {}\n",
-            stamp(started),
-            stamp(now()),
-            clock.elapsed().as_secs_f64(),
-            bases.join(", "),
-            stats.directories,
-            stats.files,
-            stats.infected,
-        );
-        if rate {
-            text += &format!("Rated high: {high}, medium: {medium}, low: {low}\n");
+/// What to do for each site, or for everything at once.
+struct Job {
+    scanner: Scanner,
+    output: report::Options,
+    rate: bool,
+    terminal: bool,
+    stats: bool,
+    save: Option<OsString>,
+}
+
+impl Job {
+    /// Scans `roots` as one site and writes the report to `out`.
+    fn report(
+        &self,
+        roots: &[PathBuf],
+        skip: &HashSet<PathBuf>,
+        output: &report::Options,
+        out: &mut dyn Write,
+    ) -> Result<Stats> {
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let (started, clock) = (now(), Instant::now());
+        let mut rated = Vec::new();
+        let stats = self.scanner.run_except(roots, skip, |result| {
+            let text = render(&result, output);
+            if self.rate && !output.json {
+                // The worst first, and files that could not be read last.
+                let severity = match &result.outcome {
+                    Outcome::Scanned { severity, .. } => *severity,
+                    Outcome::NotScanned(_) => None,
+                };
+                if !text.is_empty() {
+                    rated.push((severity, text));
+                }
+                return Ok(());
+            }
+            out.write_all(text.as_bytes())?;
+            if self.terminal {
+                out.flush()?;
+            }
+            Ok(())
+        })?;
+        rated.sort_by_key(|(severity, _)| std::cmp::Reverse(*severity)); // equal ones stay in order
+        for (_, text) in rated {
+            out.write_all(text.as_bytes())?;
         }
-        if stats.whitelisted > 0 {
-            text += &format!("Total whitelisted: {}\n", stats.whitelisted);
+
+        // `run_each` shows its own totals.
+        if self.stats && (output.site.is_none() || self.save.is_some()) {
+            let stamp = |t| local_time(t, "%Y-%m-%d %H:%M:%S");
+            let bases: Vec<_> = roots.iter().map(|p| shown(p)).collect();
+            let mut text = format!(
+                "Start time: {}\nEnd time: {}\nTotal execution time: {:.2}s\nBase directory: {}\n\
+                 Total directories scanned: {}\nTotal files scanned: {}\nTotal malware identified: {}\n",
+                stamp(started),
+                stamp(now()),
+                clock.elapsed().as_secs_f64(),
+                bases.join(", "),
+                stats.directories,
+                stats.files,
+                stats.infected,
+            );
+            if self.rate {
+                let [high, medium, low] = stats.rated;
+                text += &format!("Rated high: {high}, medium: {medium}, low: {low}\n");
+            }
+            if stats.whitelisted > 0 {
+                text += &format!("Total whitelisted: {}\n", stats.whitelisted);
+            }
+            if output.json { eprint!("{text}") } else { out.write_all(text.as_bytes())? }
         }
-        if args.json { eprint!("{text}") } else { out.write_all(text.as_bytes())? }
+        Ok(stats)
     }
-    let mut warnings = String::new();
+
+    /// Scans one site and saves its report as `name`.
+    fn save(
+        &self,
+        name: &Path,
+        roots: &[PathBuf],
+        skip: &HashSet<PathBuf>,
+        output: &report::Options,
+    ) -> Result<(Stats, PathBuf)> {
+        let (saved, file) = Saved::create(name)?;
+        let mut out = BufWriter::new(file);
+        let stats = self.report(roots, skip, output, &mut out)?;
+        if !output.json {
+            out.write_all(warnings(&stats).as_bytes())?;
+        }
+        out.flush()?;
+        drop(out); // Windows cannot rename an open file
+        if stats.files == 0 && !skip.is_empty() {
+            return Ok((stats, saved.path.clone())); // nothing outside the sites, so no report
+        }
+        Ok((stats, saved.finish()?))
+    }
+
+    fn run_one(&self, roots: &[PathBuf]) -> Result<u8> {
+        let stats = match &self.save {
+            Some(name) => {
+                let (stats, path) = self.save(&saved_name(name), roots, &HashSet::new(), &self.output)?;
+                eprintln!("{}\nResults saved to {}", self.found(&stats), path.display());
+                stats
+            }
+            None => {
+                let mut out = BufWriter::new(io::stdout().lock());
+                let stats = self.report(roots, &HashSet::new(), &self.output, &mut out)?;
+                out.flush()?;
+                stats
+            }
+        };
+        eprint!("{}", warnings(&stats));
+        Ok(status(&stats, false))
+    }
+
+    /// Scans every site by itself. Shows the worst site first, or with `--save` puts
+    /// each report in its site's folder and shows one line for each.
+    fn run_each(&self, sites: Vec<Site>) -> Result<u8> {
+        let mut done = Vec::new();
+        let mut total = Stats::default();
+        let mut failed = false;
+        for (i, Site { root, skip }) in sites.iter().enumerate() {
+            let name = if skip.is_empty() { shown(root) } else { format!("{} (outside its sites)", shown(root)) };
+            eprintln!("Scanning {} of {}: {name}", i + 1, sites.len());
+            let output = report::Options { site: Some(shown(root)), ..self.output.clone() };
+            let roots = [root.clone()];
+            let mut text = Vec::new();
+            let result = match &self.save {
+                Some(file) => self.save(&root.join(saved_name(file)), &roots, skip, &output).map(|(stats, _)| stats),
+                None => self.report(&roots, skip, &output, &mut text),
+            };
+            // One bad site must not stop the rest.
+            match result {
+                Ok(stats) => {
+                    total.add(&stats);
+                    if stats.files + stats.not_scanned == 0 && !skip.is_empty() {
+                        continue; // nothing outside the sites
+                    }
+                    done.push((name, stats, text));
+                }
+                Err(e) => {
+                    failed = true;
+                    eprintln!("Error: {name} was not scanned: {e}");
+                }
+            }
+        }
+
+        done.sort_by_key(|(_, s, _)| std::cmp::Reverse((s.rated, s.infected))); // equal ones stay in order
+        let mut out = BufWriter::new(io::stdout().lock());
+        for (name, stats, text) in &done {
+            let line = format!("# SITE # {name} # {}\n", self.found(stats));
+            if self.output.json { eprint!("{line}") } else { out.write_all(line.as_bytes())? }
+            out.write_all(text)?;
+            if !text.is_empty() && !self.output.json {
+                out.write_all(b"\n")?;
+            }
+        }
+        out.flush()?;
+        if let Some(name) = &self.save {
+            eprintln!("Each report was saved in its site's folder as {}", saved_name(name).display());
+        }
+        eprint!("All sites: {}\n{}", self.found(&total), warnings(&total));
+        Ok(status(&total, failed))
+    }
+
+    fn found(&self, stats: &Stats) -> String {
+        let [high, medium, low] = stats.rated;
+        let rated = if self.rate { format!(" ({high} high, {medium} medium, {low} low)") } else { String::new() };
+        let files = if stats.files == 1 { "1 file".into() } else { format!("{} files", stats.files) };
+        let mut text = match stats.infected {
+            0 => format!("nothing found in {files}"),
+            1 => format!("1 of {files} needs a look{rated}"),
+            n => format!("{n} of {files} need a look{rated}"),
+        };
+        if stats.not_scanned + stats.incomplete_checks > 0 {
+            text += ", and some could not be fully checked";
+        }
+        text
+    }
+}
+
+fn shown(path: &Path) -> String {
+    printable(path.as_os_str().as_encoded_bytes())
+}
+
+fn saved_name(name: &OsString) -> PathBuf {
+    if name.is_empty() {
+        return format!("scan_results-{}.txt", chrono::Local::now().format("%Y%m%d")).into();
+    }
+    name.into()
+}
+
+fn warnings(stats: &Stats) -> String {
+    let mut text = String::new();
     if stats.not_scanned > 0 {
-        warnings += &format!("Warning: {} paths were not scanned\n", stats.not_scanned);
+        text += &format!("Warning: {} paths were not scanned\n", stats.not_scanned);
     }
     if stats.incomplete_checks > 0 {
-        warnings += &format!("Warning: {} checks hit a resource limit and are incomplete\n", stats.incomplete_checks);
+        text += &format!("Warning: {} checks hit a resource limit and are incomplete\n", stats.incomplete_checks);
     }
-    eprint!("{warnings}");
-    if saved.is_some() && !args.json {
-        out.write_all(warnings.as_bytes())?;
-    }
-    out.flush()?;
-    drop(out); // Windows cannot rename an open file
-    if let Some(saved) = saved {
-        if !args.json {
-            let rated = if rate { format!(": {high} high, {medium} medium, {low} low") } else { String::new() };
-            eprintln!("{} of {} files need a look{rated}", stats.infected, stats.files);
-        }
-        saved.finish()?;
-    }
-    Ok(match stats {
+    text
+}
+
+fn status(stats: &Stats, failed: bool) -> u8 {
+    match stats {
         s if s.infected > 0 => INFECTED,
-        s if s.not_scanned > 0 || s.incomplete_checks > 0 => FAILED,
+        s if failed || s.not_scanned > 0 || s.incomplete_checks > 0 => FAILED,
         _ => CLEAN,
-    })
+    }
 }
 
 fn main() -> ExitCode {

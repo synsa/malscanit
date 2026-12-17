@@ -65,6 +65,8 @@ struct Count {
     /// Pictures, fonts, styles and scripts for the browser.
     assets: usize,
     others: usize,
+    /// Home pages, such as `index.php`.
+    home: usize,
 }
 
 /// How many files of each kind are in the folders of a site.
@@ -86,6 +88,7 @@ impl Folders {
         for name in names {
             if has_extension(name, PHP) {
                 own.php += 1;
+                own.home += usize::from(name.to_ascii_lowercase().starts_with(b"index."));
             } else if has_extension(name, MEDIA) || has_extension(name, ASSETS) {
                 own.assets += 1;
             } else {
@@ -127,9 +130,9 @@ impl Folders {
         if let Some(name) = name {
             return Place { unwanted: false, why: format!("in a folder that is not meant for code ({name})") };
         }
-        // The starting folder often holds one page and its pictures.
+        // A home page and its pictures are often in one folder.
         let own = self.counts.get(folder).map(|c| c.0).unwrap_or_default();
-        let lone = folder != self.root && own.php == 1 && own.assets >= 3;
+        let lone = folder != self.root && own.php == 1 && own.home == 0 && own.assets >= 3;
         let why = if lone { "the only PHP file among pictures or styles" } else { "" };
         Place { unwanted: false, why: why.into() }
     }
@@ -280,6 +283,7 @@ mod tests {
             ("images", pictures, "$this->mail($a); function mail($a) {}", None),
             ("images", code, "mail($a, $b, $c);", None),
             ("lib/Image", code, "echo base64_decode($x);", None),
+            ("blog", &["a.jpg", "b.jpg", "c.jpg", "index.php"], "mail($a, $b, $c);", None),
             ("", pictures, "mail($a, $b, $c);", None),
             ("team", &["a.jpg", "b.jpg", "c.jpg", "x.php", "y.php"], "mail($a, $b, $c);", None),
         ] {

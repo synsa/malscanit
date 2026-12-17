@@ -124,6 +124,20 @@ fn disguised() -> Match {
     }
 }
 
+impl Stats {
+    pub fn add(&mut self, more: &Self) {
+        self.directories += more.directories;
+        self.files += more.files;
+        self.infected += more.infected;
+        self.whitelisted += more.whitelisted;
+        self.not_scanned += more.not_scanned;
+        self.incomplete_checks += more.incomplete_checks;
+        for (total, more) in self.rated.iter_mut().zip(more.rated) {
+            *total += more;
+        }
+    }
+}
+
 /// Unanchored glob: `*` is any run of bytes, `?` any one byte.
 pub fn path_matches(path: &[u8], pattern: &[u8]) -> bool {
     // Greedy match of "*pattern*", going back to the last star on a mismatch.
@@ -423,6 +437,7 @@ impl Scanner {
     fn collect(
         &self,
         roots: &[PathBuf],
+        skip: &HashSet<PathBuf>,
         stats: &mut Stats,
         on_result: &mut dyn FnMut(FileResult) -> Result<()>,
     ) -> Result<Vec<(PathBuf, Arc<Place>)>> {
@@ -461,7 +476,7 @@ impl Scanner {
                 let mut subdirs = Vec::new();
                 for entry in entries {
                     let path = entry.path();
-                    if self.is_ignored(&path) {
+                    if self.is_ignored(&path) || skip.contains(&path) {
                         continue;
                     }
                     let kind = match entry.file_type() {
@@ -502,13 +517,19 @@ impl Scanner {
     /// Scans every path. `on_result` runs on the calling thread and sees files
     /// in the same order however many jobs there are. An error from it stops
     /// the scan.
-    pub fn run(
+    pub fn run(&self, roots: &[PathBuf], on_result: impl FnMut(FileResult) -> Result<()>) -> Result<Stats> {
+        self.run_except(roots, &HashSet::new(), on_result)
+    }
+
+    /// The same, leaving out the paths in `skip`.
+    pub fn run_except(
         &self,
         roots: &[PathBuf],
+        skip: &HashSet<PathBuf>,
         mut on_result: impl FnMut(FileResult) -> Result<()>,
     ) -> Result<Stats> {
         let mut stats = Stats::default();
-        let files = self.collect(roots, &mut stats, &mut on_result)?;
+        let files = self.collect(roots, skip, &mut stats, &mut on_result)?;
         let next = AtomicUsize::new(0);
         let (sender, receiver) = mpsc::channel();
 

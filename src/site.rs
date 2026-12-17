@@ -1,6 +1,6 @@
 //! Support for `--site`: what to scan on a customer's website.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ pub const EXTENSIONS: [&str; 13] = [
 
 /// How far below a starting folder to look for WordPress.
 const MAX_DEPTH: usize = 4;
-/// Each release costs a download, so a hostile site must not choose how many.
+/// Each release costs a download, so a hostile site must not choose how many. This is
+/// for each starting folder, so that one site cannot use up the others' share.
 const MAX_DOWNLOADS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,16 +35,21 @@ struct WordPress {
 pub fn releases(roots: &[PathBuf]) -> Vec<Release> {
     let mut downloads: HashMap<(String, String), Option<HashMap<String, Md5>>> = HashMap::new();
     let mut releases = Vec::new();
-    for WordPress { root, version, locale } in find_wordpress(roots) {
+    let mut tried = HashMap::new(); // how many downloads each starting folder caused
+    for (from, WordPress { root, version, locale }) in find_wordpress(roots) {
         let place = printable(root.as_os_str().as_encoded_bytes());
         let Some(version) = version else {
             eprintln!("Warning: cannot tell which WordPress version is in {place}, so its files were not compared with the official ones.");
             continue;
         };
         let key = (version.clone(), locale.clone());
-        if !downloads.contains_key(&key) && downloads.len() == MAX_DOWNLOADS {
-            eprintln!("Warning: too many WordPress versions, so {place} was not compared with the official files.");
-            continue;
+        if !downloads.contains_key(&key) {
+            let tried = tried.entry(from).or_insert(0);
+            if *tried == MAX_DOWNLOADS {
+                eprintln!("Warning: too many WordPress versions, so {place} was not compared with the official files.");
+                continue;
+            }
+            *tried += 1;
         }
         let files = downloads.entry(key).or_insert_with(|| {
             let files = whitelist::wordpress_files(&version, &locale);
@@ -66,11 +72,12 @@ pub fn releases(roots: &[PathBuf]) -> Vec<Release> {
     releases
 }
 
-fn find_wordpress(roots: &[PathBuf]) -> Vec<WordPress> {
+/// Returns each install with the index of the root it was found from.
+fn find_wordpress(roots: &[PathBuf]) -> Vec<(usize, WordPress)> {
     let mut found = Vec::new();
-    let mut stack: Vec<_> = roots.iter().map(|r| (r.clone(), 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        found.extend(wordpress_in(&dir));
+    let mut stack: Vec<_> = roots.iter().enumerate().map(|(i, r)| (i, r.clone(), 0)).collect();
+    while let Some((from, dir, depth)) = stack.pop() {
+        found.extend(wordpress_in(&dir).map(|w| (from, w)));
         if depth == MAX_DEPTH {
             continue;
         }
@@ -78,12 +85,12 @@ fn find_wordpress(roots: &[PathBuf]) -> Vec<WordPress> {
         for entry in entries.flatten() {
             // file_type() does not follow symlinks.
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                stack.push((entry.path(), depth + 1));
+                stack.push((from, entry.path(), depth + 1));
             }
         }
     }
-    found.sort_unstable_by(|a, b| a.root.cmp(&b.root));
-    found.dedup();
+    found.sort_by(|(_, a), (_, b)| a.root.cmp(&b.root));
+    found.dedup_by(|(_, a), (_, b)| a.root == b.root);
     found
 }
 
@@ -113,6 +120,46 @@ fn assigned<'a>(php: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+/// One of several sites in a folder.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Site {
+    pub root: PathBuf,
+    /// Folders that are sites of their own. Empty, unless this is what is left in the
+    /// folder that holds the sites.
+    pub skip: HashSet<PathBuf>,
+}
+
+/// Splits `parent` into its sites: every folder directly inside, and then what is left,
+/// such as loose files. Hidden folders are left too, so that they count as hidden.
+pub fn sites(parent: &Path, follow_symlinks: bool) -> std::io::Result<Vec<Site>> {
+    let (mut folders, mut home) = (Vec::new(), false);
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let (path, name) = (entry.path(), entry.file_name());
+        let name = name.as_encoded_bytes();
+        home |= name.to_ascii_lowercase().starts_with(b"index.");
+        let link = entry.file_type()?.is_symlink();
+        if name.starts_with(b".") || !path.is_dir() {
+            continue;
+        }
+        if link && !follow_symlinks {
+            let path = printable(path.as_os_str().as_encoded_bytes());
+            eprintln!("Warning: {path} is a link, so it was not scanned. Use --follow-symlink to scan it.");
+            continue;
+        }
+        folders.push(path);
+    }
+    if home {
+        let parent = printable(parent.as_os_str().as_encoded_bytes());
+        eprintln!("Warning: {parent} has a home page, so it may be one site. If so, scan it without --each.");
+    }
+    folders.sort_unstable();
+    let rest = Site { root: parent.into(), skip: folders.iter().cloned().collect() };
+    let mut sites: Vec<_> = folders.into_iter().map(|root| Site { root, skip: HashSet::new() }).collect();
+    sites.push(rest);
+    Ok(sites)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,7 +182,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.path(), dir.path().join("a/loop")).unwrap();
         let found = find_wordpress(&[dir.path().to_path_buf()]);
-        let found: Vec<_> = found.iter().map(|w| (w.version.as_deref(), &*w.locale)).collect();
+        let found: Vec<_> = found.iter().map(|(_, w)| (w.version.as_deref(), &*w.locale)).collect();
         let unknown = (None, "en_US");
         assert_eq!(found, [(Some("7.2"), "en_US"), (Some("6.4.1"), "fr_FR"), unknown, unknown, unknown]);
     }

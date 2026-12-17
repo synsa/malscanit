@@ -198,3 +198,63 @@ fn rates_files_and_shows_the_worst_first() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains(r#""severity":"high""#), "{text}");
 }
+
+#[test]
+fn each_site_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join("web").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("a.com/index.php", "<?php echo 1;");
+    write("b.com/x.php", "<?php @eval($t);");
+    write("c.com/x.php", SHELL);
+    write("c.com/y.php", SHELL);
+    let each = |args: &[&str]| {
+        let out = malscanit(dir.path(), &[&["--rate", "--location", "-k", "-c", "--each", "web"], args].concat());
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.status.code())
+    };
+    let sites = |text: &str| {
+        let lines = text.lines().filter(|l| l.starts_with("# SITE # "));
+        lines.map(|l| l.rsplit(['/', '\\']).next().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let (text, errors, status) = each(&[]);
+    let want = [
+        "c.com # 2 of 2 files need a look (2 high, 0 medium, 0 low)",
+        "b.com # 1 of 1 file needs a look (0 high, 1 medium, 0 low)",
+        "a.com # nothing found in 1 file",
+    ];
+    assert_eq!((sites(&text), status), (want.map(String::from).to_vec(), Some(1)), "{text}{errors}");
+    assert!(errors.contains("All sites: 3 of 4 files need a look"), "{errors}");
+
+    // What is outside the sites counts too, and hidden folders are not sites.
+    write("loose.php", "<?php echo 1;");
+    write(".x/z.php", "<?php readfile('a');");
+    let (text, _, _) = each(&["--save=r.txt"]);
+    assert_eq!(sites(&text).len(), 4, "{text}");
+    assert!(text.contains("web (outside its sites) # 1 of 2 files needs a look (0 high, 1 medium"), "{text}");
+    let saved = |path: &str| fs::read_to_string(dir.path().join("web").join(path)).unwrap();
+    assert!(saved("c.com/r.txt").starts_with("# HIGH # ") && !saved("c.com/r.txt").contains("b.com"));
+    assert!(saved("a.com/r.txt").contains("Total malware identified: 0"));
+    assert!(saved("r.txt").contains("in a hidden folder (.x)") && !saved("r.txt").contains("c.com"));
+
+    let (text, _, _) = each(&["--json", "--disable-stats"]);
+    assert!(text.lines().all(|l| l.starts_with(r#"{"site":""#)), "{text}");
+
+    // A folder that cannot hold its report does not stop the others.
+    fs::remove_file(dir.path().join("web/c.com/r.txt")).unwrap();
+    fs::create_dir(dir.path().join("web/c.com/r.txt")).unwrap();
+    write("index.html", "");
+    let (text, errors, _) = each(&["--save=r.txt"]);
+    assert_eq!(sites(&text).len(), 3, "{text}");
+    assert!(errors.contains("c.com was not scanned: cannot save") && errors.contains("may be one site"), "{errors}");
+
+    assert_eq!(each(&["--save=../r.txt"]).2, Some(2));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("c.com", dir.path().join("web/d.com")).unwrap();
+        let (text, errors, _) = each(&[]);
+        assert!(!text.contains("d.com") && errors.contains("d.com is a link"), "{text}{errors}");
+    }
+}

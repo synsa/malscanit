@@ -12,6 +12,7 @@ malscanit --site /path/to/site            # full check of a customer's website
 malscanit --site --strict /path/to/site   # when you already suspect it is infected
 malscanit --site --json /path/to/site     # the same, one JSON object per file
 malscanit --site --save /path/to/site     # save to scan_results-<date>.txt in this folder
+malscanit --site --each /user/web         # every folder inside is a site of its own
 ```
 
 `--site` scans every file type that can run or affect PHP, skips files known to be good
@@ -46,6 +47,16 @@ knows, but can also report files left over from an old version. Other sites are 
 `--save` writes the results to a file instead of the screen, and `--save=name.txt` chooses
 the name. It replaces an earlier file of that name. Paths are shown as they are, without
 the `{}` that php-malware-scanner puts around them.
+
+Use `--each` for a folder that holds several sites, such as `/user/web`. Every folder
+directly inside is scanned as a site of its own, and then whatever else is there, such as
+loose files and hidden folders. The worst site comes first, each under a `# SITE #` line
+with its totals. With `--save`, each site's report goes in that site's folder and the screen
+shows one line for each. With `--json`, each object says its `site`. Links to folders are
+not followed, and a warning names them.
+
+Do not use `--each` for a `public_html` that is a site itself with others inside it. Scan
+that as one site: `malscanit --site public_html`.
 
 Without `--site`, only `.php` files are scanned and every file is listed, as in
 php-malware-scanner:
