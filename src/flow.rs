@@ -113,6 +113,8 @@ struct Scope {
     php_files: HashSet<Vec<u8>>,
     /// After `extract($_REQUEST)`, the visitor sets every variable not set here.
     visitor_sets_the_rest: bool,
+    /// Variables taken from a list, as in `foreach ($_POST as $name => $value)`.
+    from_lists: HashSet<Vec<u8>>,
     function: Option<Vec<u8>>,
     /// Index of the token that closes it.
     end: usize,
@@ -1221,6 +1223,7 @@ impl<'a> Flow<'a> {
                 visitor_sets_the_rest: inherits,
                 function: Some(name.clone()),
                 php_files: HashSet::new(),
+                from_lists: HashSet::new(),
                 end,
             });
             let value = self.expression(i + 2, end);
@@ -1233,6 +1236,7 @@ impl<'a> Flow<'a> {
             function: Some(name),
             texts,
             php_files: HashSet::new(),
+            from_lists: HashSet::new(),
             end: self.partner[i],
         });
         i + 1
@@ -1269,14 +1273,21 @@ impl<'a> Flow<'a> {
         let mut name = self.tokens[i].text.to_vec();
         if self.is_variable_variable(i) {
             let Some(known) = self.variable_variable(i) else {
-                // `foreach ($_GET as $name => $value) $$name = $value;`
-                let from_visitor = self.lookup(&key).whole & REQUEST != 0;
-                if from_visitor && self.symbol(i + 1, "=") && !self.symbol(i + 2, "=") {
-                    self.scope().visitor_sets_the_rest = true;
+                // `self::$$name = ` sets a property instead.
+                if i < 2 || !self.symbol(i - 2, "::") {
+                    let name = self.lookup(&key);
+                    self.set_named_variable(i, (i, after), name, after);
                 }
                 return;
             };
             (key, name) = (known.clone(), known);
+        }
+        if name == b"$GLOBALS" && self.symbol(i + 1, "[") && self.scopes.len() == 1 {
+            let close = self.partner[i + 1].min(self.tokens.len());
+            if self.assigns(close + 1) {
+                let name = self.expression(i + 2, close);
+                self.set_named_variable(i, (i + 2, close), name, close + 1);
+            }
         }
         let mut end = i + 1;
         let mut property = self.is_static(i).then(|| name[1..].to_vec());
@@ -1331,7 +1342,7 @@ impl<'a> Flow<'a> {
         while self.symbol(at, "?") {
             at += 1;
         }
-        if !self.symbol(at, "=") || (self.touching(at) && (self.symbol(at + 1, "=") || self.symbol(at + 1, ">"))) {
+        if !self.assigns(at) {
             return;
         }
         let to = self.end_of_expression(at + 1);
@@ -1339,6 +1350,9 @@ impl<'a> Flow<'a> {
         if let Some(property) = property {
             return self.store(property, value);
         }
+        // `$name = trim($name);` is still a name from the list.
+        let from_list = !indexed && self.uses_list_entry(at + 1, to);
+        if from_list { self.scope().from_lists.insert(name.clone()) } else { self.scope().from_lists.remove(&name) };
         let php = self.names_php_file(at + 1, to);
         if php && !indexed { self.scope().php_files.insert(name.clone()) } else { self.scope().php_files.remove(&name) };
         let mut text = self.text(at + 1, to).filter(|_| !indexed);
@@ -1385,6 +1399,10 @@ impl<'a> Flow<'a> {
     fn read_called_group(&mut self, at: usize, open: usize) {
         let close = self.partner[open];
         if !self.symbol(close.saturating_add(1), "(") {
+            if at != open && self.assigns(close.saturating_add(1)) && (at == 0 || !self.symbol(at - 1, "::")) {
+                let name = self.expression(open + 1, close);
+                self.set_named_variable(at, (open + 1, close), name, close + 1);
+            }
             return;
         }
         let args = self.argument_taints(close + 1);
@@ -1403,7 +1421,7 @@ impl<'a> Flow<'a> {
     /// `list($a, $b) = ...` or `[$a, $b] = ...`, with the list in the brackets at `open`.
     fn read_list(&mut self, open: usize) {
         let at = self.partner[open].saturating_add(1);
-        if !self.symbol(at, "=") || (self.touching(at) && (self.symbol(at + 1, "=") || self.symbol(at + 1, ">"))) {
+        if !self.assigns(at) {
             return;
         }
         let to = self.end_of_expression(at + 1);
@@ -1412,7 +1430,39 @@ impl<'a> Flow<'a> {
             self.steps += 1;
             if self.kind(i) == Some(Kind::Variable) {
                 self.set(Some(&(i, i + 1)), value);
+                let name = self.tokens[i].text.to_vec();
+                self.scope().from_lists.insert(name);
             }
+        }
+    }
+
+    /// True if there is a plain `=` at `i`, not `==` or `=>`.
+    fn assigns(&self, i: usize) -> bool {
+        self.symbol(i, "=") && !(self.touching(i) && (self.symbol(i + 1, "=") || self.symbol(i + 1, ">")))
+    }
+
+    fn uses_list_entry(&mut self, from: usize, to: usize) -> bool {
+        if self.scope().from_lists.is_empty() {
+            return false;
+        }
+        let to = to.min(self.tokens.len());
+        self.steps += to.saturating_sub(from);
+        let Some(scope) = self.scopes.last() else { return false };
+        self.tokens[from.min(to)..to].iter().any(|t| t.kind == Kind::Variable && scope.from_lists.contains(t.text))
+    }
+
+    /// `$$name = ...`, `${...} = ...` or `$GLOBALS[...] = ...`, where the name is
+    /// between the tokens `named` and the `=` would be at `equals`.
+    fn set_named_variable(&mut self, at: usize, named: (usize, usize), name: Taint, equals: usize) {
+        if name.whole & REQUEST == 0 || !self.assigns(equals) {
+            return;
+        }
+        self.scope().visitor_sets_the_rest = true;
+        let to = self.end_of_expression(equals + 1);
+        let value = self.value(equals + 1, to);
+        // Old sites turn every form field into a variable with a loop.
+        if value.whole & REQUEST != 0 && (self.strict || !self.uses_list_entry(named.0, named.1)) {
+            self.report(at, "variable", "Visitor input chooses which variable is set, and its value");
         }
     }
 
@@ -1676,6 +1726,7 @@ impl<'a> Flow<'a> {
             if self.kind(i) == Some(Kind::Variable) {
                 let name = self.tokens[i].text.to_vec();
                 self.scope().texts.remove(&name);
+                self.scope().from_lists.insert(name.clone());
                 self.assign(name, taint);
             }
         }
@@ -1702,6 +1753,11 @@ mod tests {
             ("$p = $_REQUEST['p']; include $p;", "include"),
             ("foreach ($_POST as $k => $v) { $k($v); }", "call"),
             ("extract($_REQUEST); $a($b);", "call"),
+            ("$p = isset($_GET['p']) ? $_GET['p'] : 'name'; $$p = $_GET['v'];", "variable"),
+            ("$$_GET['p'] = $_GET['v'];", "variable"),
+            ("${$_GET['p']} = $_GET['v'];", "variable"),
+            ("$GLOBALS[$_GET['p']] = $_GET['v'];", "variable"),
+            ("foreach ($_POST as $k => $v) { ${$k} = $v; } include $tpl;", "include"),
             ("parse_str($_SERVER['QUERY_STRING'], $o); $o['f']($o['a']);", "call"),
             ("preg_match('/a(.*)/', $_POST['x'], $m); eval($m[1]);", "eval"),
             ("$h = getallheaders(); copy('php://input', __DIR__ . '/' . $h['N']);", "write"),
@@ -1810,6 +1866,15 @@ mod tests {
             "list($a, $b) = explode('|', 'x|y'); $a($_GET['x']);",
             "if ($_GET['a']) ($b);",
             "foreach ($row as $k => $v) { $$k = $v; } include $file;",
+            "foreach ($_POST as $k => $v) { $$k = $v; }",
+            "foreach ($_POST as $k => $v) { $k = trim($k); ${$k} = trim($v); }",
+            "foreach (array_keys($_POST) as $k) { $GLOBALS[$k] = $_POST[$k]; }",
+            "while (list($k, $v) = each($_POST)) { $$k = $v; }",
+            "foreach (array('a', 'b') as $f) { $$f = $_POST[$f]; $GLOBALS[$f] = $_POST[$f]; }",
+            "$k = $_GET['k']; if (in_array($k, $names)) { $$k = $_GET['v']; }",
+            "$k = $_GET['k']; if ($$k == $_GET['v']) { echo 'same'; }",
+            "$k = $_GET['k']; self::$$k = $_GET['v'];",
+            "$sort = $_GET['sort']; $$sort = 'selected';",
             "$class = $_GET['page']; $page = new $class(); $page->show();",
             "preg_replace('/' . $_GET['q'] . '/i', '<b>x</b>', $text);",
             "file_put_contents('visits.log', $_SERVER['HTTP_USER_AGENT']);",
@@ -1819,9 +1884,11 @@ mod tests {
     }
 
     #[test]
-    fn strict_reports_part_of_a_command() {
+    fn strict_reports_more() {
         let php = b"<?php $a = $_GET['ip']; echo `host $a`; $n = (int) $_GET['n']; echo `head -$n x`;";
         assert_eq!(find_input_flows(php, false).0.len(), 0);
+        assert_eq!(find_input_flows(php, true).0.len(), 1);
+        let php = b"<?php foreach ($_POST as $k => $v) { $$k = $v; }";
         assert_eq!(find_input_flows(php, true).0.len(), 1);
     }
 

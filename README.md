@@ -147,6 +147,8 @@ cookie, hiding errors with `ini_set`, and redirects based on the referrer.
   ordinary code does that too. `--strict` reports such commands, but not such includes.
 - Input that chooses a method of one fixed object, unless you pass `--strict`.
 - Input that reaches a function only through a list of functions, as in middleware.
+- A loop that turns every form field into a variable, as old sites do, unless you pass
+  `--strict`. What such variables are used for is followed.
 - Uploads saved under the visitor's file name.
 - Function names built in ways that need the code to run.
 
