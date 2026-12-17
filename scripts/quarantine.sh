@@ -116,10 +116,13 @@ move() {
     local list=$2 rating note hash path reason q moved=0 failed=0 owner
     [[ -f $list ]] || die "no such file: $list"
     [[ $(realpath -m -- "$3")/ != "$real_web"/* ]] || die "the quarantine must be outside the web folder"
-    owner=$(stat -c %U -- "$real_web")
-    if [[ $owner != root ]] && pgrep -u "$owner" > /dev/null 2>&1; then
-        warn "$owner still has programs running here. If visitors can still reach the sites, malware can come back."
-    fi
+    while IFS= read -r owner; do
+        if [[ $owner != root ]] && pgrep -u "$owner" > /dev/null 2>&1; then
+            warn "$owner still has programs running here. If visitors can still reach the sites, malware can come back."
+        fi
+    done < <(while IFS=$'\t' read -r rating _ _ path _; do
+        [[ -z $rating || $rating == \#* ]] || stat -c %U -- "$path" 2>/dev/null
+    done < "$list" | sort -u)
     umask 077
     mkdir -- "$3" || die "use a new folder for the quarantine"
     q=$(folder "$3") || exit 2
