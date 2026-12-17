@@ -141,6 +141,9 @@ auto_(?:pre|ap)pend_file\s*[=\s]\s*['\"]?[^\s'\"]*(?:/\.[\w.-]+|\.(?:ico|jpe?g|p
 # Server config: runs images or text as PHP
 (?:AddType|AddHandler)\s+\S*php\S*[^\n]*\.(?:jpe?g|png|gif|ico|txt|css|js)\b
 
+# Names spelled in pieces of one or two letters to hide them
+(?:(["'])[^"'\\\s]{1,2}\g{-1}\s*+\.\s*+){8}
+
 # Server config: blocks other PHP files so that only chosen ones run, as break-ins do to protect their own
 <FilesMatch\s[^\n>]*\bphp\|PHP\|Php\|PHp
 

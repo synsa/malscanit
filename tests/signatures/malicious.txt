@@ -101,6 +101,10 @@ Short samples of known techniques, one per '=== name'. None is a working shell.
 <?php ${"\x47\x4cO\x42\x41\x4c\x53"}['a']=1;
 === hexname
 <?php $f="\x62\x61\x73\x65\x36\x34";
+=== spelled_name
+<?php $f='f'.'i'.'l'.'e'.'_'.'p'.'ut'.'_'.'c'.'on'; $f($a, $b);
+=== spelled_path
+<?php $r = $d."/"."w"."p"."-"."i"."n"."c"."l"."u"."d"."e"."s"; @copy($r, $d);
 === htaccess_chosen
 <FilesMatch ".*\.(py|exe|phtml|php|PHP|Php|PHp|pHp|pHP|phP|PhP|php5|suspected)$">
 Order Allow,Deny

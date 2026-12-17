@@ -35,6 +35,8 @@ Ordinary code that resembles the samples in malicious.txt. No added rule may mat
 <?php mail($to, 'Order', $_POST['message']); $card = $_POST['card_number']; $gateway->charge($card);
 === telegram
 <?php $url = 'https://api.telegram.org/bot' . TELEGRAM_TOKEN . '/sendMessage';
+=== short_pieces
+<?php echo 'a' . 'b' . "\n" . 'c' . $x . 'd' . 'e'; $date = $y . '-' . $m . '-' . $d . ' ' . $h . ':' . $i . ':' . $s;
 === htaccess_no_php
 <FilesMatch "\.(php|php5|phtml|phar)$">
 Require all denied
