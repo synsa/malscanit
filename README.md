@@ -24,6 +24,18 @@ file they name, even if no signature knows the file. It only reads the files: no
 run, and the site does not have to be online. These results start with `[input:`. They can
 also be security holes in ordinary code rather than malware. Either way, look at them.
 
+`--site` also uses where a file is as evidence, whatever software the site uses. These
+results start with `[place:`:
+
+- PHP code in an `uploads` folder. A few plugins do this, so look before deleting.
+- PHP in or below a folder such as `images`, `css` or `fonts` that sends mail, runs commands
+  or hides what it does. Scripts that only make a thumbnail or stylesheet are not reported,
+  nor are folders that hold mostly code, whatever their name.
+- PHP code hidden in a picture, font, sound, video or PDF. Only the first and last 64 KB of
+  each are read.
+
+When another check finds something in such a place, the reason says where the file is.
+
 If the site contains WordPress, `--site` also compares it with the official files from
 api.wordpress.org. It reports core files that were changed, and code in `wp-admin` or
 `wp-includes` that is not part of WordPress. This can find malware that no signature
@@ -160,6 +172,7 @@ src/scanner.rs         directory walk, threads, checks on each file
 src/matcher.rs         literal, regex and entropy matching
 src/php_structure.rs   --ast checks
 src/flow.rs            --follow-input: from visitor input to where it is run
+src/place.rs           --location: where a file is, as evidence
 src/rules.rs           signature files
 src/whitelist.rs       MD5 lists and downloads
 src/report.rs          text and JSON output

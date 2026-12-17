@@ -1,0 +1,274 @@
+//! Where a file is, as evidence. PHP in a folder for uploads or pictures is seldom
+//! there for a good reason, but some sites do keep scripts beside their pictures.
+//! So most places only make other weak signs count. Nothing here depends on which
+//! software the site uses.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use crate::php_structure::{Kind, Lexer, MAX_TOKENS, Token, find_suspicious};
+
+/// Folders for files that visitors or owners upload.
+const UPLOADS: &[&str] = &["uploads"];
+
+/// Folders for things that are not code. Compared exactly: `Image` and `Font` are
+/// what programmers call folders of classes.
+const NOT_FOR_CODE: &[&str] = &[
+    "audio", "cert", "certs", "css", "emoji", "favicon", "flash", "font", "fonts", "gallery", "galleries", "icon",
+    "icons", "image", "images", "img", "imgs", "js", "logs", "media", "photo", "photos", "pics", "pictures", "smilies",
+    "sounds", "stylesheets", "svg", "temp", "thumbnails", "thumbs", "tmp", "upload", "userfiles", "video", "videos",
+    "webfonts",
+];
+
+/// Pictures, fonts, sound, video and documents: nothing that can hold code.
+pub const MEDIA: &[&str] = &[
+    ".avif", ".bmp", ".eot", ".gif", ".jpeg", ".jpg", ".mp3", ".mp4", ".otf", ".pdf", ".png", ".svg", ".tif", ".tiff",
+    ".ttf", ".webm", ".webp", ".woff", ".woff2",
+];
+
+const ASSETS: &[&str] = &[".css", ".js", ".less", ".map", ".scss"];
+
+const PHP: &[&str] = &[".php", ".php3", ".php4", ".php5", ".php7", ".php8", ".phtml", ".pht", ".phar", ".inc"];
+
+/// Only this much is read at each end of a picture, so that a site with many
+/// photos does not take long.
+pub const MEDIA_BYTES: u64 = 64 << 10;
+
+/// Functions that malware needs, and scripts that make a picture or stylesheet do not.
+const UNUSUAL: &[&str] = &[
+    "assert", "base64_decode", "convert_uudecode", "create_function", "exec", "fsockopen", "gzdecode", "gzinflate",
+    "gzuncompress", "hex2bin", "mail", "move_uploaded_file", "passthru", "pcntl_exec", "popen", "proc_open",
+    "shell_exec", "str_rot13", "system",
+];
+
+pub fn has_extension(name: &[u8], list: &[&str]) -> bool {
+    let dot = name.iter().rposition(|&b| b == b'.');
+    dot.is_some_and(|dot| list.iter().any(|e| name[dot..].eq_ignore_ascii_case(e.as_bytes())))
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Count {
+    php: usize,
+    /// Pictures, fonts, styles and scripts for the browser.
+    assets: usize,
+    others: usize,
+}
+
+/// How many files of each kind are in the folders of a site.
+#[derive(Debug, Default)]
+pub struct Folders {
+    root: PathBuf,
+    /// For each folder: its own files, and those in it and below.
+    counts: HashMap<PathBuf, (Count, Count)>,
+}
+
+impl Folders {
+    pub fn new(root: &Path) -> Self {
+        Self { root: root.into(), counts: HashMap::new() }
+    }
+
+    /// Counts the files called `names` in `folder`.
+    pub fn add<'a>(&mut self, folder: &Path, names: impl Iterator<Item = &'a [u8]>) {
+        let mut own = Count::default();
+        for name in names {
+            if has_extension(name, PHP) {
+                own.php += 1;
+            } else if has_extension(name, MEDIA) || has_extension(name, ASSETS) {
+                own.assets += 1;
+            } else {
+                own.others += 1;
+            }
+        }
+        for above in folder.ancestors().take_while(|a| *a != self.root) {
+            let (_, all) = self.counts.entry(above.into()).or_default();
+            all.php += own.php;
+            all.assets += own.assets;
+            all.others += own.others;
+        }
+        self.counts.entry(folder.into()).or_default().0 = own;
+    }
+
+    /// What `folder` says about a file in it. Call it when every folder is counted.
+    pub fn place(&self, folder: &Path) -> Place {
+        let above = || folder.ancestors().take_while(|a| *a != self.root && a.starts_with(&self.root));
+        let named = |path: &Path, list: &'static [&'static str]| {
+            list.iter().find(|n| path.file_name() == Some(OsStr::new(n))).copied()
+        };
+        if let Some(name) = above().find_map(|a| named(a, UPLOADS)) {
+            return Place { uploads: true, why: format!("in a folder for uploaded files ({name})") };
+        }
+        // A folder that is mostly code is for code, whatever its name.
+        let name = above().find_map(|a| {
+            let all = self.counts.get(a)?.1;
+            named(a, NOT_FOR_CODE).filter(|_| all.php <= all.assets + all.others)
+        });
+        if let Some(name) = name {
+            return Place { uploads: false, why: format!("in a folder that is not meant for code ({name})") };
+        }
+        // The starting folder often holds one page and its pictures.
+        let own = self.counts.get(folder).map(|c| c.0).unwrap_or_default();
+        let lone = folder != self.root && own.php == 1 && own.assets >= 3;
+        let why = if lone { "the only PHP file among pictures or styles" } else { "" };
+        Place { uploads: false, why: why.into() }
+    }
+}
+
+/// What is known about the folder that a file is in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    /// The folder is only for uploads, so code there is reported by itself.
+    uploads: bool,
+    /// Says why code is unexpected here; empty if it is not.
+    why: String,
+}
+
+impl Place {
+    /// Why code is unexpected here, if it is.
+    pub fn why(&self) -> Option<&str> {
+        Some(&*self.why).filter(|why| !why.is_empty())
+    }
+
+    /// Finds something to report about the file called `name` because of where it is.
+    pub fn check(&self, name: &[u8], php: &[u8]) -> Option<Found> {
+        let why = self.why().filter(|_| has_extension(name, PHP))?;
+        if let Some((offset, what)) = unusual(php) {
+            return Some(Found { kind: "code", detail: format!("{what}, {why}"), offset });
+        }
+        if self.uploads && does_something(php) {
+            let detail = format!("PHP code {why}. A few plugins do this, but it is how many break-ins start");
+            return Some(Found { kind: "uploads", detail, offset: 0 });
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub kind: &'static str,
+    pub detail: String,
+    pub offset: usize,
+}
+
+fn symbol(tokens: &[Token], i: usize, text: &[u8]) -> bool {
+    tokens.get(i).is_some_and(|t| t.kind == Kind::Symbol && t.text == text)
+}
+
+fn is_method(tokens: &[Token], i: usize) -> bool {
+    i > 0
+        && (["->", "?->", "::"].iter().any(|s| symbol(tokens, i - 1, s.as_bytes()))
+            || (tokens[i - 1].kind == Kind::Name
+                && ["function", "new"].iter().any(|w| tokens[i - 1].text.eq_ignore_ascii_case(w.as_bytes()))))
+}
+
+/// Code that is ordinary in a program, but not beside pictures.
+fn unusual(php: &[u8]) -> Option<(usize, String)> {
+    if let Some(hit) = find_suspicious(php).0.first() {
+        return Some((hit.offset, "Runs text as code, or hides which function it calls".into()));
+    }
+    let tokens = Lexer::tokenize(php);
+    for (i, token) in tokens.iter().enumerate() {
+        if token.kind == Kind::Template && php.get(token.offset) == Some(&b'`') {
+            return Some((token.offset, "Runs a shell command".into()));
+        }
+        if token.kind != Kind::Name || !symbol(&tokens, i + 1, b"(") || is_method(&tokens, i) {
+            continue;
+        }
+        let name = token.text.strip_prefix(b"\\").unwrap_or(token.text);
+        if let Some(name) = UNUSUAL.iter().find(|n| name.eq_ignore_ascii_case(n.as_bytes())) {
+            return Some((token.offset, format!("Uses {name}()")));
+        }
+    }
+    None
+}
+
+/// False for files with no code that could do harm: empty ones, lists of settings,
+/// pages that only redirect, and data behind an `exit`.
+fn does_something(php: &[u8]) -> bool {
+    const HARMLESS: &[&str] = &[
+        "array", "declare", "define", "defined", "die", "dirname", "empty", "exit", "header", "http_response_code", "if",
+        "isset", "list",
+    ];
+    let tokens = Lexer::tokenize(php);
+    let word = |i: usize, list: &[&str]| {
+        tokens.get(i).is_some_and(|t| t.kind == Kind::Name && list.iter().any(|w| t.text.eq_ignore_ascii_case(w.as_bytes())))
+    };
+    if word(0, &["exit", "die"]) {
+        return false;
+    }
+    tokens.len() == MAX_TOKENS
+        || (0..tokens.len()).any(|i| {
+            let called = symbol(&tokens, i + 1, b"(");
+            match tokens[i].kind {
+                Kind::Name if called => !word(i, HARMLESS),
+                Kind::Name => word(i, &["include", "include_once", "require", "require_once", "eval"]),
+                Kind::Variable => called,
+                Kind::Template => php.get(tokens[i].offset) == Some(&b'`'),
+                _ => false,
+            }
+        })
+}
+
+/// Offset of PHP code in a picture or other file that cannot hold any.
+pub fn code_in_media(content: &[u8]) -> Option<usize> {
+    content.windows(6).position(|w| w[..5].eq_ignore_ascii_case(b"<?php") && w[5].is_ascii_whitespace())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(folder: &str, names: &[&str], code: &str) -> Option<&'static str> {
+        let mut folders = Folders::new(Path::new("/images/site"));
+        let folder = Path::new("/images/site").join(folder);
+        folders.add(&folder, names.iter().map(|n| n.as_bytes()));
+        folders.place(&folder).check(b"x.php", format!("<?php {code}").as_bytes()).map(|f| f.kind)
+    }
+
+    #[test]
+    fn places_count_as_evidence() {
+        let pictures = &["a.jpg", "b.PNG", "c.gif", "x.php"][..];
+        let code = &["a.php", "b.jpg", "x.php"][..];
+        for (folder, names, php, want) in [
+            ("uploads/2024/05", code, "$x = file_get_contents('a');", Some("uploads")),
+            ("uploads", code, "include 'a.ico';", Some("uploads")),
+            ("uploads", code, "eval($x);", Some("code")),
+            ("shop/images/new", pictures, "mail($a, $b, $c);", Some("code")),
+            ("css", pictures, "echo `ls`;", Some("code")),
+            ("team", pictures, "$f($x);", Some("code")),
+            // Harmless, or nothing to go on.
+            ("uploads", code, "", None),
+            ("uploads", code, "exit(0); ?> {\"a\": \"b(c)\"}", None),
+            ("uploads", code, "return array('a' => 1);", None),
+            ("uploads", code, "header('Location: ../'); exit;", None),
+            ("images", pictures, "$i = imagecreatefromjpeg($f); imagejpeg($i);", None),
+            ("images", pictures, "$this->mail($a); function mail($a) {}", None),
+            ("images", code, "mail($a, $b, $c);", None),
+            ("lib/Image", code, "echo base64_decode($x);", None),
+            ("", pictures, "mail($a, $b, $c);", None),
+            ("team", &["a.jpg", "b.jpg", "c.jpg", "x.php", "y.php"], "mail($a, $b, $c);", None),
+        ] {
+            assert_eq!(kind(folder, names, php), want, "{folder}: {php}");
+        }
+    }
+
+    #[test]
+    fn folders_below_count() {
+        let root = Path::new("/site");
+        let mut folders = Folders::new(root);
+        folders.add(root, [].into_iter());
+        folders.add(&root.join("img"), [&b"a.png"[..], b"b.png"].into_iter());
+        folders.add(&root.join("img/wp"), [&b"x.php"[..]].into_iter());
+        folders.add(&root.join("tmp/copy/src"), [&b"x.php"[..], b"y.php", b"z.md"].into_iter());
+        assert!(folders.place(&root.join("img/wp")).why().is_some());
+        assert_eq!(folders.place(&root.join("tmp/copy/src")).why(), None);
+        assert_eq!(folders.place(root).why(), None);
+    }
+
+    #[test]
+    fn finds_code_in_pictures() {
+        assert_eq!(code_in_media(b"GIF89a\0<?php echo 1;"), Some(7));
+        assert_eq!(code_in_media(b"\xff\xd8<?PHP\necho 1;"), Some(2));
+        assert_eq!(code_in_media(b"<?xpacket begin?><?phpx <?= <?php"), None);
+    }
+}

@@ -104,3 +104,40 @@ fn order_does_not_depend_on_jobs() {
     let many = malscanit(dir.path(), &["--disable-stats", "--jobs", "16", "."]).stdout;
     assert!(one == many && one.len() > 1000);
 }
+
+#[test]
+fn location_is_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &[u8]| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let photo = [&b"\xff\xd8\xff"[..], &[7; 200_000], b"<?php echo 1;"].concat();
+    write("index.php", b"<?php include 'pages/home.php';");
+    write("pages/home.php", b"<?php mail($a, $b, $c);");
+    write("images/a.png", b"\x89PNG");
+    write("images/b.png", b"\x89PNG");
+    write("images/thumb.php", b"<?php imagejpeg(imagecreatefromjpeg('a.jpg'));");
+    write("images/wp/x.php", b"<?php mail($a, $b, $c);");
+    write("uploads/2024/y.php", b"<?php include 'a.css';");
+    write("uploads/index.php", b"<?php // Silence is golden.");
+    write("uploads/photo.jpg", &photo);
+    write("uploads/shell.php", SHELL.as_bytes());
+
+    let run = |args: &[&str]| {
+        let out = malscanit(dir.path(), &[args, &["-k", "--disable-stats", "-o", "%F %P %C\n", "."]].concat());
+        let root = fs::canonicalize(dir.path()).unwrap().display().to_string();
+        let text = String::from_utf8(out.stdout).unwrap().replace('\\', "/");
+        let places = [root.replace('\\', "/"), dir.path().display().to_string().replace('\\', "/")];
+        places.iter().fold(text, |t, p| t.replace(&format!("{p}/"), ""))
+    };
+    let text = run(&["--location"]);
+    let lines: Vec<_> = text.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert!(lines[0].contains("images/wp/x.php [place:code] # Uses mail(), in a folder that is not"), "{text}");
+    assert!(lines[1].contains("uploads/photo.jpg [place:disguised]"), "{text}");
+    assert!(lines[2].contains("uploads/shell.php") && lines[2].ends_with("; in a folder for uploaded files (uploads)"));
+    assert!(lines[3].contains("uploads/2024/y.php [place:uploads]"), "{text}");
+    assert_eq!(run(&[]).lines().filter(|l| !l.is_empty()).count(), 1);
+}

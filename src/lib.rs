@@ -4,6 +4,7 @@ pub mod flow;
 pub mod matcher;
 pub mod official;
 pub mod php_structure;
+pub mod place;
 pub mod platform;
 pub mod report;
 pub mod rules;

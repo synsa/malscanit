@@ -2,18 +2,19 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use crate::flow::find_input_flows;
 use crate::matcher::{LiteralSet, RegexSet, find_high_entropy_string};
 use crate::official::Release;
 use crate::php_structure::find_suspicious;
+use crate::place::{self, Folders, Place};
 use crate::platform;
 use crate::rules::{self, Rule};
 use crate::whitelist::{Md5, Whitelist, md5};
@@ -35,6 +36,8 @@ pub struct Options {
     pub structure: bool,
     /// Follow visitor input through each file's code.
     pub follow_input: bool,
+    /// Use where a file is as evidence, and look for PHP in pictures.
+    pub location: bool,
     /// Where to read signatures; `None` uses the ones in the binary.
     pub rules_dir: Option<PathBuf>,
     /// Larger files are reported as not scanned.
@@ -56,6 +59,7 @@ impl Default for Options {
             entropy_threshold: None,
             structure: false,
             follow_input: false,
+            location: false,
             rules_dir: None,
             max_bytes: 64 << 20,
             jobs: thread::available_parallelism().map_or(1, |n| n.get()),
@@ -100,6 +104,14 @@ pub struct Stats {
     /// Files and directories.
     pub not_scanned: usize,
     pub incomplete_checks: usize,
+}
+
+fn disguised() -> Match {
+    Match {
+        pattern: b"[place:disguised]".to_vec(),
+        comment: b"# PHP code hidden in a file that should only hold a picture, font, sound or document".to_vec(),
+        line: 0,
+    }
 }
 
 /// Unanchored glob: `*` is any run of bytes, `?` any one byte.
@@ -256,7 +268,39 @@ impl Scanner {
         Outcome::Scanned { md5: hash, changed, whitelisted: false, matches, incomplete_checks }
     }
 
+    /// Looks for PHP at both ends of a picture or similar file.
+    fn scan_media(&self, path: &Path) -> io::Result<Outcome> {
+        let mut file = platform::open(path, self.options.follow_symlinks)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        let size = place::MEDIA_BYTES;
+        let mut content = Vec::new();
+        (&mut file).take(size).read_to_end(&mut content)?;
+        if meta.len() > size {
+            file.seek(SeekFrom::Start(meta.len().saturating_sub(size).max(size)))?;
+            file.take(size).read_to_end(&mut content)?;
+        }
+        let found = place::code_in_media(&content).map(|_| disguised());
+        Ok(Outcome::Scanned {
+            md5: md5(&content),
+            changed: platform::changed(&meta),
+            whitelisted: false,
+            matches: found.into_iter().collect(),
+            incomplete_checks: 0,
+        })
+    }
+
     pub fn scan_file(&self, path: &Path) -> Outcome {
+        self.scan_file_in(path, &Place::default())
+    }
+
+    fn scan_file_in(&self, path: &Path, place: &Place) -> Outcome {
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        if self.is_media(name) && !self.is_wanted(name) {
+            return self.scan_media(path).unwrap_or_else(|e| Outcome::NotScanned(e.to_string()));
+        }
         let read = || -> io::Result<(Vec<u8>, i64)> {
             let max = self.options.max_bytes;
             let too_big = || io::Error::other(format!("larger than --max-size ({} MB)", max >> 20));
@@ -282,6 +326,7 @@ impl Scanner {
                 // Shown even with a signature match: the two together are close to proof.
                 // Every release is asked, so a fake install inside a real one hides nothing.
                 if let Outcome::Scanned { whitelisted: false, matches, .. } = &mut outcome {
+                    self.add_place(name, place, &content, matches);
                     matches.extend(self.releases.iter().find_map(|r| r.check(path, &content)));
                 }
                 outcome
@@ -292,6 +337,27 @@ impl Scanner {
             Ok(Err(e)) => Outcome::NotScanned(e.to_string()),
             Err(_) => Outcome::NotScanned("internal error while scanning".into()),
         }
+    }
+
+    /// Adds what the file's place says about it.
+    fn add_place(&self, name: &[u8], place: &Place, content: &[u8], matches: &mut Vec<Match>) {
+        if let Some(first) = matches.first_mut() {
+            if let Some(why) = place.why() {
+                first.comment.extend_from_slice(format!("; {why}").as_bytes());
+            }
+        } else if self.options.location && name.to_ascii_lowercase().ends_with(b".ico") {
+            matches.extend(place::code_in_media(content).map(|_| disguised()));
+        } else if let Some(found) = place.check(name, content) {
+            matches.push(Match {
+                pattern: format!("[place:{}]", found.kind).into(),
+                comment: format!("# {}", found.detail).into(),
+                line: content[..found.offset].iter().filter(|&&b| b == b'\n').count() + 1,
+            });
+        }
+    }
+
+    fn is_media(&self, name: &[u8]) -> bool {
+        self.options.location && place::has_extension(name, place::MEDIA)
     }
 
     fn is_ignored(&self, path: &Path) -> bool {
@@ -312,16 +378,20 @@ impl Scanner {
         roots: &[PathBuf],
         stats: &mut Stats,
         on_result: &mut dyn FnMut(FileResult) -> Result<()>,
-    ) -> Result<Vec<PathBuf>> {
+    ) -> Result<Vec<(PathBuf, Arc<Place>)>> {
         let follow = self.options.follow_symlinks;
         let mut files = Vec::new();
         let mut visited = HashSet::new(); // breaks symlink loops
+        let nowhere = Arc::new(Place::default());
         for root in roots {
             let meta = fs::metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
             if !meta.is_dir() {
-                files.push(root.clone()); // named explicitly, so any extension will do
+                files.push((root.clone(), nowhere.clone())); // named explicitly, so any extension will do
                 continue;
             }
+            let mut folders = Folders::new(root);
+            let mut with_files = Vec::new(); // folders with a file to scan
+            let mut found = Vec::new(); // files, and their folder's index in `with_files`
             let mut stack = vec![root.clone()];
             while let Some(dir) = stack.pop() {
                 if follow && !dir.canonicalize().is_ok_and(|real| visited.insert(real)) {
@@ -338,6 +408,8 @@ impl Scanner {
                 };
                 stats.directories += 1;
                 entries.sort_unstable_by_key(|e| e.file_name());
+                let mut here = Vec::new();
+                let folder = with_files.len();
 
                 let mut subdirs = Vec::new();
                 for entry in entries {
@@ -352,12 +424,30 @@ impl Scanner {
                     };
                     match kind {
                         Ok(t) if t.is_dir() => subdirs.push(path),
-                        Ok(t) if t.is_file() && self.is_wanted(entry.file_name().as_encoded_bytes()) => files.push(path),
+                        Ok(t) if t.is_file() => {
+                            let name = entry.file_name();
+                            if self.is_wanted(name.as_encoded_bytes()) || self.is_media(name.as_encoded_bytes()) {
+                                found.push((path, folder));
+                            }
+                            here.push(name);
+                        }
                         _ => {} // sockets, devices, dangling links, other extensions
                     }
                 }
+                if self.options.location {
+                    folders.add(&dir, here.iter().map(|n| n.as_encoded_bytes()));
+                }
+                if found.last().is_some_and(|(_, f)| *f == folder) {
+                    with_files.push(dir);
+                }
                 stack.extend(subdirs.into_iter().rev());
             }
+            let place = |dir: &PathBuf| match self.options.location {
+                true => Arc::new(folders.place(dir)),
+                false => nowhere.clone(),
+            };
+            let places: Vec<_> = with_files.iter().map(place).collect();
+            files.extend(found.into_iter().map(|(path, folder)| (path, places[folder].clone())));
         }
         Ok(files)
     }
@@ -379,12 +469,12 @@ impl Scanner {
             for _ in 0..self.options.jobs.clamp(1, files.len().max(1)) {
                 let (sender, files, next) = (sender.clone(), &files, &next);
                 scope.spawn(move || {
-                    while let Some((i, path)) = {
+                    while let Some((i, (path, place))) = {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         files.get(i).map(|p| (i, p))
                     } {
                         // Sending fails once the receiver is gone: time to stop.
-                        if sender.send((i, self.scan_file(path))).is_err() {
+                        if sender.send((i, self.scan_file_in(path, place))).is_err() {
                             break;
                         }
                     }
@@ -406,7 +496,7 @@ impl Scanner {
                             stats.incomplete_checks += incomplete_checks;
                         }
                     }
-                    on_result(FileResult { path: files[emitted].clone(), outcome })?;
+                    on_result(FileResult { path: files[emitted].0.clone(), outcome })?;
                     emitted += 1;
                 }
             }
